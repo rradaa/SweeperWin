@@ -43,6 +43,13 @@ jobs:
       - name: Test leftover grouping
         run: node --test tests/leftoverGroups.test.js
 
+      - name: Seed a per-user uninstall record for the registry backup test
+        shell: pwsh
+        run: |
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SweeperWinTestFixture'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DisplayName -Value 'SweeperWin CI fixture' | Out-Null
+
       - name: Run Rust tests
         run: cargo test --manifest-path rust/Cargo.toml --all-targets --locked
 

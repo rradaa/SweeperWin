@@ -4915,7 +4915,7 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(created.status, 201);
+        assert_eq!(created.status, 201, "Registry snapshot failed: {}", created.body);
         let snap = &created.body["snapshot"];
         let snap_id = snap["id"].as_str().unwrap().to_string();
         assert_eq!(snap["fileExists"].as_bool(), Some(true));
