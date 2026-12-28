@@ -1,0 +1,17 @@
+[package]
+name = "sweeper-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native CLI binary for SweeperWin (XCmd and XUninPro/XUnPro syntax)."
+
+[dependencies]
+sweeper-core.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

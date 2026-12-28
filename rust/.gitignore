@@ -1,0 +1,8 @@
+/target/
+/target-verify/
+/target-*/
+**/*.rs.bk
+.DS_Store
+*.tmp
+*.part
+Thumbs.db

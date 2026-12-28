@@ -1,0 +1,31 @@
+{
+  "name": "sweeperwin",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local-first Windows uninstaller with automated leftover scanning, Hunter Mode, system cleanup tools, secure file shredder, and theme customization (Rust + Tauri v2).",
+  "author": "rradaa",
+  "license": "MIT",
+  "homepage": "https://github.com/rradaa/SweeperWin#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rradaa/SweeperWin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/rradaa/SweeperWin/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "clean": "node -e \"import('node:fs').then(fs => ['dist','release','build'].forEach(d => fs.rmSync(d, { recursive: true, force: true })))\"",
+    "test": "cargo test --manifest-path rust/Cargo.toml",
+    "build:rust": "cargo build --manifest-path rust/Cargo.toml --release"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@tauri-apps/cli": "^2.5.0",
+    "tailwindcss": "^4.3.3",
+    "vite": "^8.3.0"
+  }
+}

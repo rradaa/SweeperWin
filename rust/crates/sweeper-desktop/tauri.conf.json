@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SweeperWin",
+  "version": "0.1.0",
+  "identifier": "com.rradaa.sweeperwin",
+  "build": {
+    "frontendDist": "../../../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "publisher": "rradaa",
+    "shortDescription": "Local-first Windows uninstaller and system cleaner",
+    "longDescription": "SweeperWin is a local-first Windows uninstaller with automated leftover scanning, Hunter Mode, system cleanup tools, backup snapshots, and secure file shredding.",
+    "copyright": "Copyright (c) 2026 rradaa",
+    "homepage": "https://github.com/rradaa/SweeperWin",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerIcon": "icons/icon.ico",
+        "languages": ["Turkish", "English"],
+        "displayLanguageSelector": true,
+        "installerHooks": "nsis/hooks.nsh"
+      }
+    }
+  }
+}

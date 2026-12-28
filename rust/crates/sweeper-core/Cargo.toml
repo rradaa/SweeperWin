@@ -1,0 +1,38 @@
+[package]
+name = "sweeper-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Core SweeperWin engine: scanner, secure shredder, scheduler, store, security, updater, and CLI parser."
+
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+rand.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64 = "0.22"
+png = "0.18"
+subtle.workspace = true
+url.workspace = true
+regex.workspace = true
+sysinfo.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+rayon.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
