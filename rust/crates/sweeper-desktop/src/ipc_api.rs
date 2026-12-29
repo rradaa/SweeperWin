@@ -375,6 +375,8 @@ pub async fn dispatch_api(
         ("POST", "/api/programs/traced") => programs_traced_add(&payload).await,
         ("DELETE", "/api/programs/traced") => programs_traced_remove(&payload).await,
         ("POST", "/api/programs/extensions/remove") => programs_extension_remove(&payload).await,
+        ("POST", "/api/programs/leftovers/status") => leftover_progress(&payload, false).await,
+        ("POST", "/api/programs/leftovers/cancel") => leftover_progress(&payload, true).await,
         ("POST", "/api/programs/leftovers/scan") => programs_leftovers_scan(&payload).await,
         ("POST", "/api/programs/leftovers/clean") => programs_leftovers_clean(&payload).await,
         ("POST", "/api/programs/icons") => programs_icons(&payload).await,
@@ -1776,15 +1778,29 @@ struct LeftoverSelection {
 impl LeftoverPreview {
     fn select(&self, selection: LeftoverSelection) -> Option<sw_leftovers::LeftoverCleanRequest> {
         if self.created.elapsed() >= std::time::Duration::from_secs(900)
-            || selection.scan_id != self.scan_id || selection.item_ids.is_empty()
+            || selection.scan_id != self.scan_id
+            || selection.item_ids.is_empty()
             || selection.item_ids.len() > self.items.len()
         {
             return None;
         }
         let ids: HashSet<_> = selection.item_ids.iter().collect();
-        if ids.len() != selection.item_ids.len() { return None; }
-        let items: Vec<_> = self.items.iter().filter(|i| ids.contains(&i.id)).cloned().collect();
-        if items.len() != ids.len() { return None; }
+        if ids.len() != selection.item_ids.len() {
+            return None;
+        }
+        let items: Vec<_> = self
+            .items
+            .iter()
+            .filter(|i| ids.contains(&i.id))
+            .cloned()
+            .collect();
+        if items.len() != ids.len() {
+            return None;
+        }
+        // SPEC §2.9: reject the entire batch upfront if ANY selected item is non-selectable.
+        if items.iter().any(|i| !i.decision.selectable) {
+            return None;
+        }
         Some(sw_leftovers::LeftoverCleanRequest {
             program_name: self.request.program_name.clone(),
             program_id: self.request.program_id.clone(),
@@ -1797,8 +1813,52 @@ impl LeftoverPreview {
     }
 }
 
-static LEFTOVER_PREVIEW: tokio::sync::Mutex<Option<LeftoverPreview>> =
-    tokio::sync::Mutex::const_new(None);
+struct LeftoverJobGuard {
+    id: String,
+}
+
+impl Drop for LeftoverJobGuard {
+    fn drop(&mut self) {
+        let id = self.id.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                LEFTOVER_JOBS.lock().await.retain(|(key, _)| key != &id);
+            });
+        }
+    }
+}
+
+type LeftoverJob = sw_leftovers::jobs::Job;
+static LEFTOVER_PREVIEWS: tokio::sync::Mutex<Vec<LeftoverPreview>> =
+    tokio::sync::Mutex::const_new(Vec::new());
+static LEFTOVER_JOBS: tokio::sync::Mutex<Vec<(String, LeftoverJob)>> =
+    tokio::sync::Mutex::const_new(Vec::new());
+
+async fn register_leftover_job(id: &str) -> Option<LeftoverJob> {
+    let mut jobs = LEFTOVER_JOBS.lock().await;
+    if id.is_empty() || id.len() > 96 || jobs.len() >= 8 || jobs.iter().any(|(key, _)| key == id) {
+        return None;
+    }
+    let job = LeftoverJob::default();
+    job.phase("Envanter okunuyor");
+    jobs.push((id.to_owned(), job.clone()));
+    Some(job)
+}
+
+async fn leftover_progress(payload: &Value, cancel: bool) -> IpcResponse {
+    let id = payload["jobId"].as_str().unwrap_or_default();
+    let jobs = LEFTOVER_JOBS.lock().await;
+    if let Some((_, job)) = jobs.iter().find(|(key, _)| key == id) {
+        if cancel {
+            job.cancel();
+        }
+        let (phase, visited) = job.progress();
+        return IpcResponse::ok(
+            json!({"phase": phase, "visited": visited, "cancelled": job.cancelled()}),
+        );
+    }
+    IpcResponse::ok(json!({"finished": true}))
+}
 
 async fn programs_leftovers_scan(payload: &Value) -> IpcResponse {
     let Ok(req) = serde_json::from_value::<sw_leftovers::LeftoverScanRequest>(payload.clone()) else {
@@ -1807,19 +1867,37 @@ async fn programs_leftovers_scan(payload: &Value) -> IpcResponse {
     if !req.trace_files.is_empty() || !req.trace_registry_keys.is_empty() {
         return IpcResponse::err(400, "İzleme kayıtları yalnızca yerel tarayıcıdan alınabilir.");
     }
+    let job_id = payload["jobId"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| random_id("scan"));
+    let Some(job) = register_leftover_job(&job_id).await else {
+        return IpcResponse::err(409, "Tarama zaten çalışıyor veya iş sınırına ulaşıldı.");
+    };
+    let _job_guard = LeftoverJobGuard { id: job_id.clone() };
     let active_programs = load_active_programs_for_leftovers().await;
-    let report = sw_leftovers::scan_leftovers(req.clone(), &active_programs).await;
+    let report = sw_leftovers::scan_with_job(req.clone(), &active_programs, job.clone()).await;
+    LEFTOVER_JOBS.lock().await.retain(|(key, _)| key != &job_id);
+    if job.cancelled() {
+        return IpcResponse::err(409, "Tarama iptal edildi.");
+    }
     let mut id = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut id);
     let scan_id = hex::encode(id);
     let mut result = json!(report);
     result["scanId"] = json!(scan_id);
-    *LEFTOVER_PREVIEW.lock().await = Some(LeftoverPreview {
-        scan_id,
-        created: std::time::Instant::now(),
-        request: req,
-        items: report.items,
-    });
+    let mut previews = LEFTOVER_PREVIEWS.lock().await;
+    previews.retain(|p| p.created.elapsed().as_secs() < 900);
+    previews.insert(
+        0,
+        LeftoverPreview {
+            scan_id,
+            created: std::time::Instant::now(),
+            request: req,
+            items: report.items,
+        },
+    );
+    previews.truncate(16);
     IpcResponse::ok(result)
 }
 
@@ -1827,22 +1905,32 @@ async fn programs_leftovers_clean(payload: &Value) -> IpcResponse {
     let Ok(selection) = serde_json::from_value::<LeftoverSelection>(payload.clone()) else {
         return IpcResponse::err(400, "Geçersiz kalıntı temizleme isteği.");
     };
-    let req = {
-        let mut preview = LEFTOVER_PREVIEW.lock().await;
-        let Some(req) = preview.as_ref().and_then(|p| p.select(selection)) else {
-            return IpcResponse::err(409, "Tarama geçersiz veya süresi doldu. Yeniden tarayın.");
-        };
-        let Some(scan) = preview.take() else {
+    let job_id = selection.scan_id.clone();
+    let (req, scan) = {
+        let mut previews = LEFTOVER_PREVIEWS.lock().await;
+        let Some(index) = previews.iter().position(|p| p.scan_id == job_id) else {
             return IpcResponse::err(409, "Yeniden tarayın.");
         };
-        if sw_settings::is_program_excluded(&req.program_name, &scan.request.install_location,
-            &sw_settings::load_settings_sync()) {
-            return IpcResponse::err(409, "Uygulama hariç tutulanlar listesinde.");
-        }
-        req
+        let Some(req) = previews[index].select(selection) else {
+            return IpcResponse::err(409, "Tarama geçersiz veya süresi doldu. Yeniden tarayın.");
+        };
+        (req, previews.remove(index))
     };
+    let settings = sw_settings::load_settings().await;
+    if sw_settings::is_program_excluded(
+        &req.program_name,
+        &scan.request.install_location,
+        &settings,
+    ) {
+        return IpcResponse::err(409, "Uygulama hariç tutulanlar listesinde.");
+    }
+    let Some(job) = register_leftover_job(&job_id).await else {
+        return IpcResponse::err(409, "İş sınırına ulaşıldı. Yeniden tarayın.");
+    };
+    let _job_guard = LeftoverJobGuard { id: job_id.clone() };
     let _op_guard = CriticalOpGuard::enter();
-    let res = sw_leftovers::clean_leftovers(req).await;
+    let res = sw_leftovers::clean_with_job(req, job).await;
+    LEFTOVER_JOBS.lock().await.retain(|(key, _)| key != &job_id);
     invalidate_programs_cache().await;
     invalidate_tools_caches().await;
     to_value(res)
@@ -1883,6 +1971,7 @@ async fn programs_pending_scans_list() -> IpcResponse {
 async fn programs_pending_scans_add(payload: &Value) -> IpcResponse {
     let mut normalized = payload.clone();
     if let Some(obj) = normalized.as_object_mut() {
+        obj.remove("snapshot");
         obj.entry("id").or_insert_with(|| json!(""));
         for opt_str_field in ["browser", "profile", "publisher", "installLocation", "uninstallString", "registryPath", "programId", "reason", "createdAt"] {
             if obj.get(opt_str_field).is_some_and(Value::is_null) {
@@ -4503,6 +4592,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leftover_jobs_have_independent_progress_and_cancellation() {
+        let first = super::register_leftover_job("test-first").await.unwrap();
+        let second = super::register_leftover_job("test-second").await.unwrap();
+        assert!(super::register_leftover_job("test-first").await.is_none());
+        assert!(first.step());
+        let status = super::leftover_progress(&json!({"jobId":"test-first"}), true).await;
+        assert_eq!(status.body["visited"], 1);
+        assert!(first.cancelled() && !second.cancelled());
+        super::LEFTOVER_JOBS
+            .lock()
+            .await
+            .retain(|(id, _)| !matches!(id.as_str(), "test-first" | "test-second"));
+    }
+
+    #[tokio::test]
     async fn leftover_selection_uses_one_recent_preview() {
         let _env = TestEnv::enter(Some("false")).await;
         let target = sandbox_root().join("preview-test").join("sample.tmp");
@@ -4513,17 +4617,38 @@ mod tests {
                 program_name: "PreviewTest".into(),
                 ..Default::default()
             },
-            items: serde_json::from_value(json!([{
-                "id": "one", "category": "filesystem", "kind": "file",
-                "path": target, "sizeBytes": 1, "score": 50, "confidence": "review",
-                "selectedByDefault": false, "reason": "test", "matchDetail": ""
-            }])).unwrap(),
+            items: serde_json::from_value(json!([
+                {
+                    "id": "one", "category": "filesystem", "kind": "file",
+                    "path": target, "sizeBytes": 1, "score": 50, "confidence": "review",
+                    "selectedByDefault": false, "selectable": true, "reason": "test", "matchDetail": ""
+                },
+                {
+                    "id": "readonly", "category": "filesystem", "kind": "file",
+                    "path": target, "sizeBytes": 1, "score": 50, "confidence": "review",
+                    "selectedByDefault": false, "selectable": false, "reason": "test", "matchDetail": ""
+                }
+            ])).unwrap(),
         };
-        let selection = json!({"scanId":"scan-test", "itemIds":["one"], "deleteMode":"recycle_bin"});
+        let selection =
+            json!({"scanId":"scan-test", "itemIds":["one"], "deleteMode":"recycle_bin"});
+        for ids in [
+            json!([]),
+            json!(["missing"]),
+            json!(["one", "one"]),
+            json!(["readonly"]),
+            json!(["one", "readonly"]),
+        ] {
+            let mut invalid = selection.clone();
+            invalid["itemIds"] = ids;
+            assert!(preview
+                .select(serde_json::from_value(invalid).unwrap())
+                .is_none());
+        }
         preview.created -= std::time::Duration::from_secs(901);
         assert!(preview.select(serde_json::from_value(selection.clone()).unwrap()).is_none());
         preview.created = std::time::Instant::now();
-        *super::LEFTOVER_PREVIEW.lock().await = Some(preview);
+        super::LEFTOVER_PREVIEWS.lock().await.push(preview);
         let result = super::programs_leftovers_clean(&selection).await;
         assert_eq!(result.status, 200);
         assert_eq!(result.body["verification"][0]["path"], json!(target));

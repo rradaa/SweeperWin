@@ -1317,6 +1317,7 @@ async fn leftovers_clean_aborts_registry_deletion_when_backup_fails() {
         kind: String::new(),
         browser: String::new(),
         items: vec![LeftoverItem {
+            decision: Default::default(),
             id: "lo_test_reg".into(),
             category: LeftoverCategory::Registry,
             kind: "registry_key".into(),
@@ -1727,6 +1728,7 @@ fn leftovers_risk_flags_disable_default_selection() {
 
     let mut items = vec![
         LeftoverItem {
+            decision: Default::default(),
             id: "1".into(),
             category: LeftoverCategory::Registry,
             kind: "registry_key".into(),
@@ -1740,6 +1742,7 @@ fn leftovers_risk_flags_disable_default_selection() {
             risk_flags: vec!["shared_key".into()],
         },
         LeftoverItem {
+            decision: Default::default(),
             id: "2".into(),
             category: LeftoverCategory::FileSystem,
             kind: "directory".into(),
@@ -1753,6 +1756,7 @@ fn leftovers_risk_flags_disable_default_selection() {
             risk_flags: Vec::new(),
         },
         LeftoverItem {
+            decision: Default::default(),
             id: "3".into(),
             category: LeftoverCategory::FileSystem,
             kind: "file".into(),
@@ -1990,7 +1994,9 @@ async fn e2e_sandbox_full_lifecycle_scan_veto_exclusion_and_clean() {
     let large = sweeper_core::tools::walk_large_files(&[sandbox.path().to_path_buf()], 18_000, 4, 1_000);
     assert!(large.items.is_empty(), "excluded directory should hide big_excluded.bin");
 
-    // Execute permanent cleanup on leftover report items
+    // A caller-supplied path without a prior uninstall is discovery-only.
+    // The paired positive lifecycle lives in leftovers::policy::tests.
+    assert!(report.items.iter().all(|item| !item.decision.selectable));
     let clean_res = clean_leftovers(LeftoverCleanRequest {
         program_name: "FakeAppE2E".into(),
         program_id: String::new(),
@@ -2001,10 +2007,19 @@ async fn e2e_sandbox_full_lifecycle_scan_veto_exclusion_and_clean() {
         schedule_locked_on_reboot: false,
     })
     .await;
-    assert!(clean_res.deleted_count >= 1);
-    assert!(!fake_app.exists(), "FakeAppE2E must be deleted");
-    assert!(protected_app.join("keep.exe").exists(), "ProtectedAppE2E must remain intact");
-    assert!(excluded_dir.join("keep_ex.tmp").exists(), "ExcludedDirE2E must remain intact");
+    assert_eq!(clean_res.deleted_count, 0);
+    assert!(
+        fake_app.join("fake.exe").exists(),
+        "An unverified folder must survive"
+    );
+    assert!(
+        protected_app.join("keep.exe").exists(),
+        "ProtectedAppE2E must remain intact"
+    );
+    assert!(
+        excluded_dir.join("keep_ex.tmp").exists(),
+        "ExcludedDirE2E must remain intact"
+    );
 
     match prev_data {
         Some(v) => std::env::set_var("SWEEPER_DATA_DIR", v),
@@ -2468,6 +2483,7 @@ async fn p0_7_clean_leftovers_aborts_registry_and_env_when_backup_fails() {
         browser: String::new(),
         items: vec![
             LeftoverItem {
+                decision: Default::default(),
                 id: "reg_1".into(),
                 category: LeftoverCategory::Registry,
                 kind: "registry_key".into(),
@@ -2481,6 +2497,7 @@ async fn p0_7_clean_leftovers_aborts_registry_and_env_when_backup_fails() {
                 risk_flags: Vec::new(),
             },
             LeftoverItem {
+                decision: Default::default(),
                 id: "env_1".into(),
                 category: LeftoverCategory::Environment,
                 kind: "env_path".into(),

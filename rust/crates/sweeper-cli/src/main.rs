@@ -746,10 +746,21 @@ async fn execute_standard_uninstall(
     )
     .await;
 
+    for issue in &scan_report.issues {
+        eprintln!("Incomplete scan: {issue}");
+    }
+    for cov in &scan_report.coverage {
+        if !matches!(cov.coverage, sweeper_core::leftovers::Coverage::Complete) {
+            eprintln!(
+                "Provider {:?} coverage={:?} visited={} issues={:?}",
+                cov.provider, cov.coverage, cov.visited, cov.issues
+            );
+        }
+    }
     let selected: Vec<_> = scan_report
         .items
         .into_iter()
-        .filter(|item| item.selected_by_default)
+        .filter(|item| item.decision.selectable && item.selected_by_default)
         .collect();
 
     if selected.is_empty() {
@@ -902,14 +913,30 @@ async fn execute_traced_uninstall(log_name: String, opts: GlobalOptions) -> Exit
         .collect();
 
     let scan_report = scan_leftovers(scan_req, &other_programs).await;
+    for issue in &scan_report.issues {
+        eprintln!("Incomplete scan: {issue}");
+    }
+    for cov in &scan_report.coverage {
+        if !matches!(cov.coverage, sweeper_core::leftovers::Coverage::Complete) {
+            eprintln!(
+                "Provider {:?} coverage={:?} visited={} issues={:?}",
+                cov.provider, cov.coverage, cov.visited, cov.issues
+            );
+        }
+    }
+    let pending_resolved = scan_report.issues.is_empty()
+        && scan_report
+            .items
+            .iter()
+            .all(|i| i.selected_by_default && i.decision.selectable);
     let selected: Vec<_> = scan_report
         .items
         .into_iter()
-        .filter(|i| i.selected_by_default)
+        .filter(|i| i.decision.selectable && i.selected_by_default)
         .collect();
 
     let clean_report = if selected.is_empty() {
-        println!("No traced leftovers found for \"{target_name}\".");
+        println!("No traced leftovers selected for \"{target_name}\".");
         None
     } else {
         let report = clean_leftovers(LeftoverCleanRequest {
@@ -936,7 +963,7 @@ async fn execute_traced_uninstall(log_name: String, opts: GlobalOptions) -> Exit
             .as_ref()
             .map(|r| r.failed_items.is_empty() && !r.registry_backup_aborted)
             .unwrap_or(true);
-        if fully_ok {
+        if fully_ok && pending_resolved {
             let _ = remove_pending_scan(&pid).await;
         }
     }
@@ -1087,10 +1114,13 @@ async fn execute_windows_apps(app_names: Vec<String>, opts: GlobalOptions) -> Ex
             &desktop_programs,
         )
         .await;
+        for issue in &scan_report.issues {
+            eprintln!("Incomplete scan: {issue}");
+        }
         let selected: Vec<_> = scan_report
             .items
             .into_iter()
-            .filter(|i| i.selected_by_default)
+            .filter(|i| i.decision.selectable && i.selected_by_default)
             .collect();
         if !selected.is_empty() {
             let clean = clean_leftovers(LeftoverCleanRequest {

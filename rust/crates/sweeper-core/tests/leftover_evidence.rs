@@ -22,6 +22,33 @@ fn identical_names_are_hints_but_app_path_is_evidence() {
     ] {
         std::env::set_var(var, root.join(var));
     }
+    // Same package name, different publishers. Deliberately use all three depths.
+    for family in ["Studio_pubA", "Studio_pubB"] {
+        fs::create_dir_all(root.join("LOCALAPPDATA/Packages").join(family)).unwrap();
+    }
+    for level in [
+        LeftoverScanLevel::Safe,
+        LeftoverScanLevel::Moderate,
+        LeftoverScanLevel::Advanced,
+    ] {
+        let request = LeftoverScanRequest {
+            kind: "uwp".into(),
+            program_id: "Studio_1.0_x64__pubA".into(),
+            program_name: "Studio".into(),
+            level,
+            ..Default::default()
+        };
+        let found = sweeper_core::leftovers::scan_special_kind_leftovers(&request);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].path.ends_with("Studio_pubA") && !found[0].selected_by_default);
+        assert!(
+            sweeper_core::leftovers::scan_special_kind_leftovers(&LeftoverScanRequest {
+                program_id: r"..\Studio_bad".into(),
+                ..request
+            })
+            .is_empty()
+        );
+    }
     let name = "ExampleEvidenceTester";
     let collision = root.join("APPDATA").join(name);
     let personal = root.join("USERPROFILE").join("Documents").join(name);

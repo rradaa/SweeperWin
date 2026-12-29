@@ -11,12 +11,293 @@
 //!   (Microsoft, Google, Adobe, etc.) from false positives.
 //! - Automatic `.reg` backup before any registry deletion.
 //! - Recycle Bin deletion by default, optional permanent delete.
-//! - Locked files can be scheduled via `MoveFileExW(..., MOVEFILE_DELAY_UNTIL_REBOOT)`.
+//! - Locked files require revalidation after reboot.
 
+mod associations;
 mod deep;
-use std::collections::HashSet;
+mod evidence;
+mod firewall;
+pub(crate) mod identity;
+pub mod jobs;
+mod policy;
+pub mod providers;
+#[cfg(test)]
+mod tests;
+use jobs::Job;
+pub use policy::Decision;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+// ---------------------------------------------------------------------------
+// SPEC §2: Canonical V2 type contract
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hive {
+    Hkcu,
+    Hklm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    Shared,
+    X86,
+    X64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FileId {
+    pub volume: u64,
+    pub index: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegKeyId {
+    pub hive: Hive,
+    pub view: View,
+    pub subkey: String,
+}
+
+impl RegKeyId {
+    /// Parses a display registry key string (`HKLM:\SOFTWARE\...`) into a structured `RegKeyId`.
+    /// Never folds `WOW6432Node` twice; maps it to `View::X86` with the normalized subkey.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let (hive, rest) = if let Some(tail) = trimmed
+            .strip_prefix("HKCU:\\")
+            .or_else(|| trimmed.strip_prefix("hkcu:\\"))
+            .or_else(|| trimmed.strip_prefix("HKCU\\"))
+            .or_else(|| trimmed.strip_prefix("hkcu\\"))
+        {
+            (Hive::Hkcu, tail)
+        } else if let Some(tail) = trimmed
+            .strip_prefix("HKLM:\\")
+            .or_else(|| trimmed.strip_prefix("hklm:\\"))
+            .or_else(|| trimmed.strip_prefix("HKLM\\"))
+            .or_else(|| trimmed.strip_prefix("hklm\\"))
+        {
+            (Hive::Hklm, tail)
+        } else {
+            return None;
+        };
+        let norm = rest.replace('/', "\\").trim_matches('\\').to_string();
+        if norm.is_empty() {
+            return None;
+        }
+        let lower = norm.to_ascii_lowercase();
+        if let Some(after) = lower.strip_prefix("software\\wow6432node\\") {
+            let start = norm.len().saturating_sub(after.len());
+            let tail = norm.get(start..)?;
+            return Some(Self {
+                hive,
+                view: View::X86,
+                subkey: format!(r"SOFTWARE\{tail}"),
+            });
+        }
+        if let Some(after) = lower.strip_prefix("software\\classes\\wow6432node\\") {
+            let start = norm.len().saturating_sub(after.len());
+            let tail = norm.get(start..)?;
+            return Some(Self {
+                hive,
+                view: View::X86,
+                subkey: format!(r"SOFTWARE\Classes\{tail}"),
+            });
+        }
+        let view = if hive == Hive::Hkcu {
+            View::Shared
+        } else {
+            View::X64
+        };
+        Some(Self {
+            hive,
+            view,
+            subkey: norm,
+        })
+    }
+
+    pub fn display_path(&self) -> String {
+        let hive = match self.hive {
+            Hive::Hkcu => "HKCU",
+            Hive::Hklm => "HKLM",
+        };
+        let sub = match (self.hive, self.view) {
+            (Hive::Hklm, View::X86) if self.subkey.to_ascii_lowercase().starts_with("software\\") => {
+                let tail = self.subkey.get(9..).unwrap_or(&self.subkey);
+                format!(r"SOFTWARE\WOW6432Node\{tail}")
+            }
+            _ => self.subkey.clone(),
+        };
+        format!(r"{hive}:\{sub}")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Target {
+    Fs {
+        path: PathBuf,
+        id: FileId,
+    },
+    Reg {
+        key: RegKeyId,
+        /// `None` = registry key, `Some("")` = default unnamed value, `Some(name)` = named value (may contain `::`).
+        value: Option<String>,
+    },
+    Task(String),
+    Service(String),
+    UserPath(PathBuf),
+    Firewall {
+        policy_store: String,
+        rule_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerKey {
+    pub sid: String,
+    pub kind: String,
+    pub program_id: String,
+    pub registration: Option<RegKeyId>,
+    pub msi_product: Option<String>,
+    pub pfn: Option<String>,
+    pub browser: Option<String>,
+    pub profile: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Coverage {
+    Complete,
+    Partial,
+    Unavailable,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    Inventory,
+    Files,
+    Links,
+    Wer,
+    Registry,
+    Associations,
+    Tasks,
+    Services,
+    Environment,
+    Packages,
+    Extensions,
+    Firewall,
+    Trace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Issue {
+    Denied,
+    Malformed,
+    Limit,
+    Timeout,
+    Unsupported,
+    Io,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderResult {
+    pub provider: Provider,
+    pub coverage: Coverage,
+    pub visited: u64,
+    #[serde(default)]
+    pub issues: Vec<Issue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryRef {
+    pub path: PathBuf,
+    pub id: FileId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Baseline {
+    pub target: Target,
+    pub binary: Option<PathBuf>,
+    pub digest: [u8; 32],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Signal {
+    Direct,
+    PreExisting,
+    ExactName,
+    Publisher,
+    Token,
+    Hint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Evidence {
+    pub provider: Provider,
+    pub signal: Signal,
+    pub origin: Target,
+    pub owner: Option<OwnerKey>,
+    pub binary: Option<PathBuf>,
+    pub digest: Option<[u8; 32]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    Protected,
+    Shared,
+    Excluded,
+    UnsafePath,
+    Conflict,
+    UserData,
+    Inferred,
+    Incomplete,
+    Changed,
+    Unsupported,
+    Unverified,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub(crate) struct Candidate {
+    pub target: Target,
+    pub category: LeftoverCategory,
+    pub evidence: Vec<Evidence>,
+    pub risks: BTreeSet<Risk>,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Suppress,
+    ReportOnly,
+    Manual,
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Verdict {
+    pub score: u8,
+    pub confidence: LeftoverConfidence,
+    pub action: Action,
+    pub risks: BTreeSet<Risk>,
+}
 
 use chrono::Utc;
 use rand::RngCore;
@@ -44,7 +325,7 @@ pub enum LeftoverScanLevel {
     Advanced,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LeftoverCategory {
     #[serde(rename = "filesystem")]
@@ -55,6 +336,7 @@ pub enum LeftoverCategory {
     ScheduledTask,
     Service,
     Environment,
+    Firewall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +358,8 @@ pub enum LeftoverDeleteMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeftoverItem {
+    #[serde(flatten, default)]
+    pub decision: Decision,
     pub id: String,
     pub category: LeftoverCategory,
     pub kind: String,
@@ -137,6 +421,10 @@ pub struct LeftoverScanRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeftoverScanReport {
+    #[serde(default)]
+    pub issues: Vec<String>,
+    #[serde(default)]
+    pub coverage: Vec<ProviderResult>,
     pub program_name: String,
     pub level: LeftoverScanLevel,
     pub items: Vec<LeftoverItem>,
@@ -292,7 +580,7 @@ const STOPWORDS: &[&str] = &[
 ];
 
 fn random_id(prefix: &str) -> String {
-    let mut b = [0u8; 4];
+    let mut b = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut b);
     format!("{prefix}_{}", hex::encode(b))
 }
@@ -359,11 +647,15 @@ fn is_launcher_stopword(s: &str) -> bool {
 /// (`<Name>_<Version>_<Arch>_<ResourceId>_<PublisherId>`).
 pub fn extract_uwp_package_family_name(package_full_name: &str) -> Option<String> {
     let trimmed = package_full_name.trim();
-    if trimmed.is_empty() || !trimmed.contains('_') {
+    if !trimmed.contains('_')
+        || !trimmed
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
         return None;
     }
     let parts: Vec<&str> = trimmed.split('_').collect();
-    if parts.len() >= 5 {
+    if parts.len() == 5 {
         let name = parts[0].trim();
         let pub_id = parts.last()?.trim();
         if !name.is_empty() && !pub_id.is_empty() {
@@ -430,8 +722,9 @@ pub fn scan_special_kind_leftovers(req: &LeftoverScanRequest) -> Vec<LeftoverIte
         } else {
             meta.len()
         };
-        let (score, confidence, sel) = score_candidate(tag, req.level);
+        let (score, confidence, _) = score_candidate(tag, req.level);
         items.push(LeftoverItem {
+            decision: Decision::from_source(policy::Source::Profile),
             id: random_id("lo_sp"),
             category: LeftoverCategory::FileSystem,
             kind: if is_dir { "directory".into() } else { "file".into() },
@@ -439,43 +732,35 @@ pub fn scan_special_kind_leftovers(req: &LeftoverScanRequest) -> Vec<LeftoverIte
             size_bytes: sz,
             confidence,
             score,
-            selected_by_default: sel,
+            selected_by_default: false,
             reason: reason.to_string(),
             match_detail: "Doğrudan paket/eklenti kimliği".into(),
-            risk_flags: Vec::new(),
+            risk_flags: vec!["Kullanıcı verisi • yalnızca elle seçim".into()],
         });
     };
 
     if req.kind.eq_ignore_ascii_case("uwp") {
         let family = extract_uwp_package_family_name(&req.program_id);
-        let full_prefix = req
-            .program_id
-            .split('_')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_lowercase();
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let pkgs_dir = PathBuf::from(local).join("Packages");
-            if pkgs_dir.is_dir() {
-                if let Some(ref pfn) = family {
-                    push_path(&pkgs_dir.join(pfn), "install_location", "UWP paket verileri");
-                }
-                if full_prefix.len() >= 4 {
-                    if let Ok(entries) = std::fs::read_dir(&pkgs_dir) {
-                        for entry in entries.flatten() {
-                            let name = entry.file_name().to_string_lossy().to_lowercase();
-                            if name.starts_with(&format!("{full_prefix}_")) {
-                                push_path(&entry.path(), "exact_appdata", "UWP paket verileri");
-                            }
-                        }
-                    }
-                }
-            }
+        if let (Some(pfn), Some(local)) = (family, std::env::var_os("LOCALAPPDATA")) {
+            push_path(
+                &PathBuf::from(local).join("Packages").join(pfn),
+                "install_location",
+                "UWP paket verileri",
+            );
         }
     } else if req.kind.eq_ignore_ascii_case("extension") {
         if let Some(ext_id) = extract_extension_id(&req.program_id, &req.install_location) {
             let ext_path = Path::new(req.install_location.trim());
+            if ext_id.contains(['/', '\\', ':', '\0'])
+                || ext_id.trim_matches('.').is_empty()
+                || !ext_path.is_absolute()
+                || ext_path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                || !extract_extension_id("", &req.install_location).is_some_and(|s| s == ext_id)
+            {
+                return items;
+            }
             let mut profile_dirs: Vec<PathBuf> = Vec::new();
             // For Chromium: <Profile>/Extensions/<ext_id> -> parent of Extensions is <Profile>
             if let Some(parent) = ext_path.parent() {
@@ -769,34 +1054,57 @@ fn scan_error_reports(root: &Path, install: &str, binaries: &mut HashSet<String>
         || crate::windows_system::has_reparse_ancestor_or_file(root) {
         return Vec::new();
     }
-    let Ok(dirs) = std::fs::read_dir(root) else { return Vec::new() };
-    dirs.flatten().take(512).filter_map(|entry| {
-        if !entry.file_type().ok()?.is_dir() || crate::windows_system::is_path_reparse_or_offline(&entry.path()) {
-            return None;
-        }
-        let path = entry.path().join("Report.wer");
-        let meta = std::fs::symlink_metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > 256 * 1024
-            || crate::windows_system::has_reparse_ancestor_or_file(&path) { return None; }
-        let mut bytes = Vec::new();
-        std::fs::File::open(&path).ok()?.take(256 * 1024).read_to_end(&mut bytes).ok()?;
-        let text = decode_xml_text_bytes(&bytes);
-        let exe = text.lines().find_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            key.eq_ignore_ascii_case("AppPath").then_some(value.trim())
-        })?;
-        if !exe.to_lowercase().ends_with(".exe") || !owned_path(exe, install) { return None; }
-        if let Some(name) = deep::executable_for_install(exe, install) {
-            binaries.insert(name);
-        }
-        Some(LeftoverItem {
-            id: random_id("lo_wer"), category: LeftoverCategory::FileSystem,
-            kind: "file".into(), path: path.to_str()?.into(), size_bytes: meta.len(),
-            confidence: LeftoverConfidence::Probable, score: 80, selected_by_default: false,
-            reason: "Windows hata raporu".into(), match_detail: format!("AppPath = {exe}"),
-            risk_flags: Vec::new(),
-        })
-    }).collect()
+    let Ok(dirs) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    dirs.flatten()
+        .take(512)
+        .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_dir()
+                || crate::windows_system::is_path_reparse_or_offline(&entry.path())
+            {
+                return None;
+            }
+            let path = entry.path().join("Report.wer");
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            if !meta.is_file()
+                || meta.len() > 256 * 1024
+                || crate::windows_system::has_reparse_ancestor_or_file(&path)
+            {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(&path)
+                .ok()?
+                .take(256 * 1024)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            let text = decode_xml_text_bytes(&bytes);
+            let exe = text.lines().find_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                key.eq_ignore_ascii_case("AppPath").then_some(value.trim())
+            })?;
+            if !exe.to_lowercase().ends_with(".exe") || !owned_path(exe, install) {
+                return None;
+            }
+            if let Some(name) = deep::executable_for_install(exe, install) {
+                binaries.insert(name);
+            }
+            Some(LeftoverItem {
+                decision: Decision::from_source(policy::Source::Report(exe.into())),
+                id: random_id("lo_wer"),
+                category: LeftoverCategory::FileSystem,
+                kind: "file".into(),
+                path: path.to_str()?.into(),
+                size_bytes: meta.len(),
+                confidence: LeftoverConfidence::Probable,
+                score: 80,
+                selected_by_default: false,
+                reason: "Windows hata raporu".into(),
+                match_detail: format!("AppPath = {exe}"),
+                risk_flags: Vec::new(),
+            })
+        }).collect()
 }
 
 /// Collects publishers that must never be matched as standalone top-level folders/keys.
@@ -1098,6 +1406,87 @@ pub fn parse_lnk_target_path(path: &Path) -> Option<String> {
     parse_lnk_target_bytes(&bytes)
 }
 
+/// Returns `true` only if the `.lnk` binary payload is a plain local single-target shortcut:
+/// - No `HAS_ARGUMENTS` flag (0x20)
+/// - No network relative link (`CommonNetworkRelativeLink`, LinkInfoFlags 0x02)
+/// - No MSI advertised Darwin block (`EXP_DARWIN_ID_SIG`, 0xA000_0006)
+/// - Valid local non-UNC target path
+pub fn is_plain_local_lnk_bytes(data: &[u8]) -> bool {
+    const HEADER_SIZE: usize = 76;
+    const HAS_LINK_TARGET_ID_LIST: u32 = 0x0000_0001;
+    const HAS_LINK_INFO: u32 = 0x0000_0002;
+    const HAS_NAME: u32 = 0x0000_0004;
+    const HAS_RELATIVE_PATH: u32 = 0x0000_0008;
+    const HAS_WORKING_DIR: u32 = 0x0000_0010;
+    const HAS_ARGUMENTS: u32 = 0x0000_0020;
+    const HAS_ICON_LOCATION: u32 = 0x0000_0040;
+    const IS_UNICODE: u32 = 0x0000_0080;
+    const EXP_DARWIN_ID_SIG: u32 = 0xA000_0006;
+
+    if data.len() < HEADER_SIZE {
+        return false;
+    }
+    if read_u32_le(data, 0) != Some(0x0000_004C) {
+        return false;
+    }
+    let Some(flags) = read_u32_le(data, 0x14) else {
+        return false;
+    };
+    if (flags & HAS_ARGUMENTS) != 0 {
+        return false;
+    }
+    let mut pos = HEADER_SIZE;
+    if (flags & HAS_LINK_TARGET_ID_LIST) != 0 {
+        let Some(id_list_len) = read_u16_le(data, pos) else {
+            return false;
+        };
+        let Some(next) = pos.checked_add(2).and_then(|p| p.checked_add(id_list_len as usize)) else {
+            return false;
+        };
+        pos = next;
+    }
+    if (flags & HAS_LINK_INFO) != 0 {
+        let (Some(info_size), Some(info_flags)) = (read_u32_le(data, pos), read_u32_le(data, pos + 8)) else {
+            return false;
+        };
+        // Reject network-backed shortcuts (CommonNetworkRelativeLink)
+        if (info_flags & 0x0002) != 0 || (info_flags & 0x0001) == 0 {
+            return false;
+        }
+        pos = pos.saturating_add(info_size as usize).min(data.len());
+    }
+    let char_size = if (flags & IS_UNICODE) != 0 { 2 } else { 1 };
+    for flag in [HAS_NAME, HAS_RELATIVE_PATH, HAS_WORKING_DIR, HAS_ICON_LOCATION] {
+        if (flags & flag) != 0 {
+            let Some(count) = read_u16_le(data, pos) else {
+                return false;
+            };
+            let Some(next) = pos.checked_add(2).and_then(|p| p.checked_add(count as usize * char_size)) else {
+                return false;
+            };
+            if next > data.len() {
+                return false;
+            }
+            pos = next;
+        }
+    }
+    while pos + 8 <= data.len() {
+        let block_size = read_u32_le(data, pos).unwrap_or(0) as usize;
+        if block_size < 4 {
+            break;
+        }
+        let sig = read_u32_le(data, pos + 4).unwrap_or(0);
+        if sig == EXP_DARWIN_ID_SIG {
+            return false;
+        }
+        pos = pos.saturating_add(block_size).min(data.len());
+    }
+    let Some(target) = parse_lnk_target_bytes(data) else {
+        return false;
+    };
+    crate::security::validate_safe_target_path(&target).is_ok()
+}
+
 pub fn decode_xml_text_bytes(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let u16s: Vec<u16> = bytes[2..]
@@ -1170,6 +1559,7 @@ fn collect_files_with_ext_bounded(
     ext_lower: Option<&str>,
     max_depth: usize,
     max_files: usize,
+    job: &Job,
 ) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
@@ -1177,17 +1567,21 @@ fn collect_files_with_ext_bounded(
         if crate::windows_system::has_reparse_ancestor_or_file(&dir) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = std::fs::read_dir(&dir).inspect_err(|e| job.io(e)) else {
             continue;
         };
         for entry in entries.flatten() {
+            if !job.step() {
+                break;
+            }
             if out.len() >= max_files {
+                job.issue("Kısayol tarama sınırı");
                 return out;
             }
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
-            if ft.is_symlink() {
+            if ft.is_symlink() || crate::windows_system::is_path_reparse_or_offline(&entry.path()) {
                 continue;
             }
             let p = entry.path();
@@ -1224,6 +1618,7 @@ fn scan_broken_shortcuts_parallel(
     target_name: &str,
     target_id: &str,
     level: LeftoverScanLevel,
+    job: &Job,
 ) -> Vec<LeftoverItem> {
     let has_loc = install_loc_norm.len() > 4;
     let has_steam = steam_app_id.map(|s| !s.is_empty()).unwrap_or(false);
@@ -1233,12 +1628,15 @@ fn scan_broken_shortcuts_parallel(
     let lnk_files: Vec<PathBuf> = shortcut_roots
         .par_iter()
         .filter(|r| r.is_dir())
-        .flat_map(|r| collect_files_with_ext_bounded(r, Some("lnk"), 3, 1_000))
+        .flat_map(|r| collect_files_with_ext_bounded(r, Some("lnk"), 3, 1_000, job))
         .collect();
 
     let mut out: Vec<LeftoverItem> = lnk_files
         .par_iter()
         .filter_map(|lnk| {
+            if job.cancelled() {
+                return None;
+            }
             let target = parse_lnk_target_path(lnk)?;
             if is_shared_launcher_or_host(&target)
                 && is_target_itself_launcher(target_name, target_id).is_none()
@@ -1251,6 +1649,7 @@ fn scan_broken_shortcuts_parallel(
             if !matches!(Path::new(&target).try_exists(), Ok(false)) { return None; }
             let (score, confidence, sel) = score_candidate("broken_shortcut", level);
             Some(LeftoverItem {
+                decision: Default::default(),
                 id: random_id("lo_lnk"),
                 category: LeftoverCategory::Shortcut,
                 kind: "lnk_file".into(),
@@ -1271,7 +1670,7 @@ fn scan_broken_shortcuts_parallel(
         let url_files: Vec<PathBuf> = shortcut_roots
             .par_iter()
             .filter(|r| r.is_dir())
-            .flat_map(|r| collect_files_with_ext_bounded(r, Some("url"), 3, 500))
+            .flat_map(|r| collect_files_with_ext_bounded(r, Some("url"), 3, 500, job))
             .collect();
         let url_hits: Vec<LeftoverItem> = url_files
             .par_iter()
@@ -1286,6 +1685,7 @@ fn scan_broken_shortcuts_parallel(
                 }
                 let (score, confidence, sel) = score_candidate("broken_shortcut", level);
                 Some(LeftoverItem {
+                    decision: Default::default(),
                     id: random_id("lo_url"),
                     category: LeftoverCategory::Shortcut,
                     kind: "url_shortcut".into(),
@@ -1495,6 +1895,24 @@ pub fn scan_fs_roots_for_tokens(
     protected_publishers: &HashSet<String>,
     level: LeftoverScanLevel,
 ) -> Vec<LeftoverItem> {
+    scan_roots(
+        roots,
+        tokens,
+        publisher,
+        protected_publishers,
+        level,
+        &Job::default(),
+    )
+}
+
+fn scan_roots(
+    roots: &[(PathBuf, &'static str, bool)],
+    tokens: &[String],
+    publisher: &str,
+    protected_publishers: &HashSet<String>,
+    level: LeftoverScanLevel,
+    job: &Job,
+) -> Vec<LeftoverItem> {
     let publisher_key = normalize_publisher_name(publisher);
     let aliases: Vec<_> = tokens
         .iter()
@@ -1543,6 +1961,7 @@ pub fn scan_fs_roots_for_tokens(
                     format!("{reason} • {match_detail}")
                 };
                 Some(LeftoverItem {
+                    decision: Default::default(),
                     id: random_id("lo_fs"),
                     category,
                     kind: if is_dir {
@@ -1575,12 +1994,16 @@ pub fn scan_fs_roots_for_tokens(
             let mut queue = std::collections::VecDeque::from([(root.clone(), 0, false, false)]);
             while let Some((dir, depth, known_vendor, target_vendor)) = queue.pop_front() {
                 if depth > 0 && budget == 0 {
+                    job.issue("Dizin tarama sınırı");
                     break;
                 }
-                let Ok(entries) = std::fs::read_dir(&dir) else {
+                let Ok(entries) = std::fs::read_dir(&dir).inspect_err(|e| job.io(e)) else {
                     continue;
                 };
                 for entry in entries.flatten() {
+                    if !job.step() {
+                        break;
+                    }
                     if depth > 0 {
                         if budget == 0 {
                             break;
@@ -1689,7 +2112,13 @@ pub fn scan_fs_roots_for_tokens(
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     for batch in per_root {
+        if !job.step() {
+            break;
+        }
         for it in batch {
+            if !job.step() {
+                break;
+            }
             let norm = it.path.replace('/', "\\").to_lowercase();
             if seen.insert(norm) {
                 items.push(it);
@@ -1738,28 +2167,37 @@ fn is_safe_clsid_server_path(raw: &str, install_loc_norm: &str) -> Option<String
 }
 
 #[cfg(windows)]
-fn scan_windows_tasks_native(install_loc_norm: &str, level: LeftoverScanLevel) -> Vec<LeftoverItem> {
+fn scan_windows_tasks_native(
+    install_loc_norm: &str,
+    level: LeftoverScanLevel,
+    job: &Job,
+) -> Vec<LeftoverItem> {
     if install_loc_norm.len() <= 6 {
         return Vec::new();
     }
-    let tasks_root = PathBuf::from(r"C:\Windows\System32\Tasks");
+    let tasks_root = policy::tasks_root();
     if !tasks_root.is_dir() {
         return Vec::new();
     }
     let mut task_files = Vec::new();
     let mut stack = vec![tasks_root.clone()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        if job.cancelled() { break; }
+        let Ok(entries) = std::fs::read_dir(&dir).inspect_err(|e| job.io(e)) else {
             continue;
         };
         for entry in entries.flatten() {
+            if !job.step() {
+                break;
+            }
             if task_files.len() >= 1_000 {
+                job.issue("Görev tarama sınırı");
                 break;
             }
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
-            if ft.is_symlink() {
+            if ft.is_symlink() || crate::windows_system::is_path_reparse_or_offline(&entry.path()) {
                 continue;
             }
             let p = entry.path();
@@ -1783,13 +2221,17 @@ fn scan_windows_tasks_native(install_loc_norm: &str, level: LeftoverScanLevel) -
     task_files
         .par_iter()
         .filter_map(|tf| {
-            let meta = std::fs::metadata(tf).ok()?;
+            if job.cancelled() { return None; }
+            let meta = std::fs::metadata(tf).inspect_err(|e| job.io(e)).ok()?;
             if meta.len() > 256 * 1024 {
                 return None;
             }
-            let bytes = std::fs::read(tf).ok()?;
+            let bytes = std::fs::read(tf).inspect_err(|e| job.io(e)).ok()?;
             let cmds = extract_task_xml_commands(&bytes);
             for raw_cmd in cmds {
+                if !job.step() {
+                    break;
+                }
                 let expanded = expand_windows_env_vars(&raw_cmd);
                 let norm = normalize_lexical(Path::new(&expanded))
                     .to_string_lossy()
@@ -1810,6 +2252,7 @@ fn scan_windows_tasks_native(install_loc_norm: &str, level: LeftoverScanLevel) -
                     let task_path = format!(r"\{rel}");
                     let (score, confidence, sel) = score_candidate("scheduled_task", level);
                     return Some(LeftoverItem {
+                        decision: Decision::from_source(policy::Source::Task(expanded.clone())),
                         id: random_id("lo_tsk"),
                         category: LeftoverCategory::ScheduledTask,
                         kind: "task".into(),
@@ -1833,6 +2276,7 @@ fn scan_windows_tasks_native(install_loc_norm: &str, level: LeftoverScanLevel) -
 fn scan_windows_extras_native(
     req: &LeftoverScanRequest,
     protected_publishers: &HashSet<String>,
+    job: &Job,
 ) -> Vec<LeftoverItem> {
     use winreg::enums::{
         HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
@@ -1863,6 +2307,7 @@ fn scan_windows_extras_native(
                      match_detail: String| {
         let (score, confidence, sel) = score_candidate(tag, level);
         out.push(LeftoverItem {
+            decision: Default::default(),
             id: random_id("lo_win"),
             category,
             kind: kind.to_string(),
@@ -1888,6 +2333,9 @@ fn scan_windows_extras_native(
             (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
         ];
         for &(root, sub, flags, display_prefix) in uninst_views {
+            if !job.step() {
+                break;
+            }
             let full_sub = format!(r"{sub}\{prog_id}");
             let Ok(key) = root.open_subkey_with_flags(&full_sub, flags) else { continue };
             let location = key.get_value::<String, _>("InstallLocation").unwrap_or_default();
@@ -1947,10 +2395,19 @@ fn scan_windows_extras_native(
         (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce"),
     ];
     for &(root, sub, flags, display_prefix) in run_views {
-        let Ok(key) = root.open_subkey_with_flags(sub, flags) else {
+        if !job.step() {
+            break;
+        }
+        let Ok(key) = root
+            .open_subkey_with_flags(sub, flags)
+            .inspect_err(|e| job.io(e))
+        else {
             continue;
         };
         for (val_name, val_data) in key.enum_values().flatten() {
+            if !job.step() {
+                break;
+            }
             let text = String::from_utf8_lossy(&val_data.bytes);
             let clean = text.trim_end_matches('\0');
             let val_str: String = key.get_value(&val_name).unwrap_or_else(|_| clean.to_string());
@@ -1966,6 +2423,9 @@ fn scan_windows_extras_native(
                     "Başlangıç kaydı",
                     format!("Kurulum yolu: {val_str}"),
                 );
+                if let Some(item) = out.last_mut() {
+                    item.decision.source = policy::Source::Command(val_str)
+                }
             }
         }
     }
@@ -1983,11 +2443,20 @@ fn scan_windows_extras_native(
             (&hklm, "SOFTWARE", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\WOW6432Node"),
         ];
         for &(root, sub, flags, display_prefix) in sw_views {
+            if !job.step() {
+                break;
+            }
             let mut nested_budget = 768usize;
-            let Ok(sw_key) = root.open_subkey_with_flags(sub, flags) else {
+            let Ok(sw_key) = root
+                .open_subkey_with_flags(sub, flags)
+                .inspect_err(|e| job.io(e))
+            else {
                 continue;
             };
             for child_name in sw_key.enum_keys().flatten() {
+                if !job.step() {
+                    break;
+                }
                 let child_low = child_name.trim().to_lowercase();
                 if install_loc_norm.len() <= 6 { break; }
                 let Ok(child) = sw_key.open_subkey_with_flags(&child_name, flags) else { continue };
@@ -2000,7 +2469,12 @@ fn scan_windows_extras_native(
                         &["InstallFolder", "InstallDirectory", "AppPath", "ExePath", "ExecutablePath", "BaseDir"]
                     } else { &[] };
                     for field in basic.into_iter().chain(extra.iter().copied()) {
-                        let Ok(value) = key.get_value::<String, _>(field) else { continue };
+                        if !job.step() {
+                            break;
+                        }
+                        let Ok(value) = key.get_value::<String, _>(field) else {
+                            continue;
+                        };
                         if owned_path(&value, &install_loc_norm) {
                             push_item(&mut out, LeftoverCategory::Registry, "registry_value",
                                 format!("{key_path}::{field}"), "review", "Kayıtlı kurulum yolu",
@@ -2014,6 +2488,9 @@ fn scan_windows_extras_native(
                 }
                 if vendor || matches!(level, LeftoverScanLevel::Advanced) {
                     for sub in child.enum_keys().flatten().take(300) {
+                        if !job.step() {
+                            break;
+                        }
                         if let Ok(key) = child.open_subkey_with_flags(&sub, flags) {
                             let sub_path = format!(r"{key_path}\{sub}");
                             inspect(&key, &sub_path);
@@ -2035,10 +2512,19 @@ fn scan_windows_extras_native(
             (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths"),
         ];
         for &(root, sub, flags, display_prefix) in ap_views {
-            let Ok(ap_key) = root.open_subkey_with_flags(sub, flags) else {
+            if !job.step() {
+                break;
+            }
+            let Ok(ap_key) = root
+                .open_subkey_with_flags(sub, flags)
+                .inspect_err(|e| job.io(e))
+            else {
                 continue;
             };
             for child_name in ap_key.enum_keys().flatten() {
+                if !job.step() {
+                    break;
+                }
                 let def_val: String = ap_key
                     .open_subkey_with_flags(&child_name, flags)
                     .ok()
@@ -2050,12 +2536,15 @@ fn scan_windows_extras_native(
                     push_item(
                         &mut out,
                         LeftoverCategory::Registry,
-                        "registry_key",
-                        format!(r"{display_prefix}\{child_name}"),
+                        "registry_value",
+                        format!(r"{display_prefix}\{child_name}::"),
                         "app_paths",
                         "App Paths kaydı",
                         format!("Kurulum yolu: {def_val}"),
                     );
+                    if let Some(item) = out.last_mut() {
+                        item.decision.source = policy::Source::Executable(def_val)
+                    }
                 }
             }
         }
@@ -2066,10 +2555,19 @@ fn scan_windows_extras_native(
             (&hklm, r"SOFTWARE\Classes\Applications", KEY_READ | KEY_WOW64_64KEY, r"HKLM:\SOFTWARE\Classes\Applications"),
         ];
         for &(root, sub, flags, display_prefix) in apps_views {
-            let Ok(apps_key) = root.open_subkey_with_flags(sub, flags) else {
+            if !job.step() {
+                break;
+            }
+            let Ok(apps_key) = root
+                .open_subkey_with_flags(sub, flags)
+                .inspect_err(|e| job.io(e))
+            else {
                 continue;
             };
             for child_name in apps_key.enum_keys().flatten() {
+                if !job.step() {
+                    break;
+                }
                 let cmd_val: String = apps_key
                     .open_subkey_with_flags(format!(r"{child_name}\shell\open\command"), flags)
                     .ok()
@@ -2096,6 +2594,9 @@ fn scan_windows_extras_native(
             let compat_sub = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store";
             if let Ok(ck) = hkcu.open_subkey_with_flags(compat_sub, KEY_READ) {
                 for (val_name, _) in ck.enum_values().flatten() {
+                    if !job.step() {
+                        break;
+                    }
                     let vn_low = val_name.replace('/', "\\").to_lowercase();
                     if vn_low.starts_with(&format!(r"{install_loc_norm}\")) {
                         push_item(
@@ -2107,6 +2608,9 @@ fn scan_windows_extras_native(
                             "Compatibility Assistant önbelleği",
                             "Kurulum dizini eşleşmesi".into(),
                         );
+                        if let Some(item) = out.last_mut() {
+                            item.decision.source = policy::Source::Preference
+                        }
                     }
                 }
             }
@@ -2137,6 +2641,9 @@ fn scan_windows_extras_native(
                     })
                     .collect();
                 for (svc_name, img) in matched_svcs {
+                    if !job.step() {
+                        break;
+                    }
                     push_item(
                         &mut out,
                         LeftoverCategory::Service,
@@ -2146,12 +2653,15 @@ fn scan_windows_extras_native(
                         "Üçüncü parti servis",
                         format!("ImagePath: {img}"),
                     );
+                    if let Some(item) = out.last_mut() {
+                        item.decision.source = policy::Source::Service(img)
+                    }
                 }
             }
         }
 
         // 3f. Scheduled Tasks strictly pointing inside InstallLocation (native XML scan)
-        out.extend(scan_windows_tasks_native(&install_loc_norm, level));
+        out.extend(scan_windows_tasks_native(&install_loc_norm, level, job));
     }
 
     // 4. Advanced (Derin): MuiCache, CLSID (InprocServer32/LocalServer32), User PATH
@@ -2159,6 +2669,9 @@ fn scan_windows_extras_native(
         let mui_sub = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
         if let Ok(mk) = hkcu.open_subkey_with_flags(mui_sub, KEY_READ) {
             for (val_name, _) in mk.enum_values().flatten() {
+                if !job.step() {
+                    break;
+                }
                 let hit_loc = install_loc_norm.len() > 6
                     && value_references_install_dir(&val_name, &install_loc_norm);
                 if hit_loc {
@@ -2183,15 +2696,25 @@ fn scan_windows_extras_native(
                 (true, r"SOFTWARE\Classes\CLSID", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID"),
             ];
             for &(is_hklm, sub, flags, display_prefix) in clsid_specs {
+                if !job.step() {
+                    break;
+                }
                 let root = RegKey::predef(if is_hklm {
                     HKEY_LOCAL_MACHINE
                 } else {
                     HKEY_CURRENT_USER
                 });
-                let Ok(clsid_root) = root.open_subkey_with_flags(sub, flags) else {
+                let Ok(clsid_root) = root
+                    .open_subkey_with_flags(sub, flags)
+                    .inspect_err(|e| job.io(e))
+                else {
                     continue;
                 };
-                let guids: Vec<String> = clsid_root.enum_keys().flatten().collect();
+                let guids: Vec<String> = clsid_root
+                    .enum_keys()
+                    .take_while(|_| job.step())
+                    .flatten()
+                    .collect();
                 let matched_clsids: Vec<(String, String, &'static str)> = guids
                     .par_iter()
                     .filter_map(|guid| {
@@ -2201,9 +2724,13 @@ fn scan_windows_extras_native(
                             HKEY_CURRENT_USER
                         });
                         for server_kind in ["InprocServer32", "LocalServer32"] {
-                            let Ok(sk) = root_t
-                                .open_subkey_with_flags(format!(r"{sub}\{guid}\{server_kind}"), flags)
-                            else {
+                            if !job.step() {
+                                break;
+                            }
+                            let Ok(sk) = root_t.open_subkey_with_flags(
+                                format!(r"{sub}\{guid}\{server_kind}"),
+                                flags,
+                            ) else {
                                 continue;
                             };
                             let Ok(raw_val) = sk.get_value::<String, _>("") else {
@@ -2219,6 +2746,9 @@ fn scan_windows_extras_native(
                     })
                     .collect();
                 for (guid, hit_path, server_kind) in matched_clsids {
+                    if !job.step() {
+                        break;
+                    }
                     push_item(
                         &mut out,
                         LeftoverCategory::Registry,
@@ -2237,6 +2767,9 @@ fn scan_windows_extras_native(
             if let Ok(env_key) = hkcu.open_subkey_with_flags("Environment", KEY_READ) {
                 if let Ok(user_path) = env_key.get_value::<String, _>("Path") {
                     for seg in user_path.split(';') {
+                        if !job.step() {
+                            break;
+                        }
                         let s = seg.trim();
                         if !s.is_empty() {
                             let seg_norm = normalize_lexical(Path::new(&expand_windows_env_vars(s)))
@@ -2268,7 +2801,7 @@ fn scan_windows_extras_native(
 }
 
 #[cfg(windows)]
-fn delete_registry_item_native(raw_path: &str) -> bool {
+fn delete_registry_item_native(raw_path: &str, expected: Option<[u8; 32]>) -> bool {
     use winreg::enums::{
         HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, KEY_WOW64_32KEY,
         KEY_WOW64_64KEY,
@@ -2313,48 +2846,133 @@ fn delete_registry_item_native(raw_path: &str) -> bool {
 
     let root = RegKey::predef(root_hkey);
     if let Some(val_name) = val_opt {
+        if crate::security::is_protected_registry_write_subkey(&subkey) {
+            return false;
+        }
         let Ok(key) = root.open_subkey_with_flags(&subkey, KEY_READ | KEY_WRITE | wow_flag) else {
             return false;
         };
-        key.delete_value(val_name).is_ok()
+        let deleted = key
+            .get_raw_value(val_name)
+            .is_ok_and(|raw| Some(policy::reg_digest(&raw)) == expected)
+            && key.delete_value(val_name).is_ok();
+        if !deleted {
+            return false;
+        }
+        // Verify absence after deletion. Only NotFound confirms removal.
+        matches!(
+            key.get_raw_value(val_name),
+            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+        )
     } else {
-        if let Ok(key) = root.open_subkey_with_flags(&subkey, KEY_READ | KEY_WRITE | wow_flag) {
-            let _ = key.delete_subkey_all("");
-        }
-        if let Some((parent, child)) = subkey.rsplit_once('\\') {
-            if let Ok(pk) = root.open_subkey_with_flags(parent, KEY_READ | KEY_WRITE | wow_flag) {
-                let _ = pk.delete_subkey_all(child);
-            }
-        }
-        root.open_subkey_with_flags(&subkey, KEY_READ | wow_flag).is_err()
+        false // A value or executable reference cannot authorize recursive key deletion.
     }
 }
 
+/// Pure helper for REVIEW #4: removes **at most one exact segment** from a verified raw UTF-16LE
+/// Windows `PATH` value (`REG_SZ` / `REG_EXPAND_SZ`).
+/// - Verifies `(vtype_label, raw_bytes)` matches `expected_digest`.
+/// - Decodes directly from `raw_bytes` (single source of truth; no second registry read).
+/// - Refuses to write if there are 0 or >= 2 matching segments.
+/// - Preserves remaining segment order, exact casing, and empty segments (`;;`).
+pub(crate) fn remove_single_path_segment_raw(
+    raw_bytes: &[u8],
+    vtype_label: &str,
+    target: &str,
+    expected_digest: [u8; 32],
+) -> Option<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(vtype_label.as_bytes());
+    hasher.update(raw_bytes);
+    let actual_digest: [u8; 32] = hasher.finalize().into();
+    if actual_digest != expected_digest {
+        return None;
+    }
+
+    let target_norm = target.trim().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    if target_norm.is_empty() || !raw_bytes.len().is_multiple_of(2) {
+        return None;
+    }
+
+    let u16s: Vec<u16> = raw_bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let had_trailing_nul = u16s.last() == Some(&0);
+    let body = if had_trailing_nul {
+        u16s.get(..u16s.len().saturating_sub(1)).unwrap_or(&[])
+    } else {
+        &u16s[..]
+    };
+    let decoded = String::from_utf16(body).ok()?;
+
+    let segments: Vec<&str> = decoded.split(';').collect();
+    let mut match_index: Option<usize> = None;
+    for (idx, seg) in segments.iter().enumerate() {
+        let seg_norm = seg.trim().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        if !seg_norm.is_empty() && seg_norm == target_norm {
+            if match_index.is_some() {
+                // Ambiguous: multiple matching segments -> refuse write.
+                return None;
+            }
+            match_index = Some(idx);
+        }
+    }
+
+    let remove_at = match_index?;
+    let next: String = segments
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, seg)| (idx != remove_at).then_some(seg))
+        .collect::<Vec<_>>()
+        .join(";");
+
+    let mut out_bytes: Vec<u8> = next
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    if out_bytes == raw_bytes {
+        return None;
+    }
+    if out_bytes.is_empty() {
+        out_bytes.extend_from_slice(&0u16.to_le_bytes());
+    }
+    Some(out_bytes)
+}
+
 #[cfg(windows)]
-fn remove_user_env_path_segment_native(target: &str) -> bool {
+fn remove_user_env_path_segment_native(target: &str, expected: Option<[u8; 32]>) -> bool {
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
     use winreg::RegKey;
 
-    let target_low = target.trim().to_lowercase();
-    if target_low.is_empty() {
+    let Some(expected_digest) = expected else {
         return false;
-    }
+    };
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let Ok(env_key) = hkcu.open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE) else {
         return false;
     };
-    let Ok(old_path) = env_key.get_value::<String, _>("Path") else {
+    // Single read of raw bytes + value type.
+    let Ok(mut raw) = env_key.get_raw_value("Path") else {
         return false;
     };
-    let next = old_path
-        .split(';')
-        .filter(|s| {
-            let t = s.trim();
-            !t.is_empty() && t.to_lowercase() != target_low
-        })
-        .collect::<Vec<_>>()
-        .join(";");
-    env_key.set_value("Path", &next).is_ok()
+    let vtype_label = format!("{:?}", raw.vtype);
+    let Some(next_bytes) =
+        remove_single_path_segment_raw(&raw.bytes, &vtype_label, target, expected_digest)
+    else {
+        return false;
+    };
+    raw.bytes = next_bytes.into();
+    if env_key.set_raw_value("Path", &raw).is_err() {
+        return false;
+    }
+    env_key
+        .get_raw_value("Path")
+        .is_ok_and(|after| after.vtype == raw.vtype && after.bytes == raw.bytes)
 }
 
 /// Runs a 3-tier post-uninstall leftover scan with cross-check publisher protection.
@@ -2362,10 +2980,35 @@ pub async fn scan_leftovers(
     req: LeftoverScanRequest,
     other_programs: &[InstalledProgram],
 ) -> LeftoverScanReport {
+    let job = Job::for_level(req.level);
+    scan_with_job(req, other_programs, job).await
+}
+
+pub async fn scan_with_job(
+    req: LeftoverScanRequest,
+    other_programs: &[InstalledProgram],
+    job: Job,
+) -> LeftoverScanReport {
+    job.phase("Kimlik doğrulanıyor");
+    let _slot = jobs::SCANS.acquire().await;
     let start = Instant::now();
-    let app_settings = crate::settings::load_settings_sync();
-    if crate::settings::is_program_excluded(&req.program_name, &req.install_location, &app_settings) {
+    let app_settings = crate::settings::load_settings().await;
+    if job.cancelled() {
+        job.issue("Tarama iptal edildi");
+    }
+    if job.cancelled()
+        || crate::settings::is_program_excluded(
+            &req.program_name,
+            &req.install_location,
+            &app_settings,
+        )
+    {
+        if job.cancelled() {
+            job.mark_provider_issue(Provider::Inventory, Coverage::Cancelled, Issue::Cancelled);
+        }
         return LeftoverScanReport {
+            issues: job.issues(),
+            coverage: job.coverage(),
             program_name: req.program_name,
             level: req.level,
             items: Vec::new(),
@@ -2374,6 +3017,56 @@ pub async fn scan_leftovers(
             protected_publishers: Vec::new(),
         };
     }
+    let mut candidate = identity::lookup(&req);
+    if candidate.is_none() && !req.program_id.is_empty() {
+        if let Some(snap) = list_pending_scans()
+            .await
+            .into_iter()
+            .find(|p| {
+                p.program_id == req.program_id
+                    && p.program_name == req.program_name
+                    && p.install_location == req.install_location
+                    && p.kind == req.kind
+            })
+            .and_then(|p| p.snapshot)
+        {
+            let request = req.clone();
+            candidate = tokio::task::spawn_blocking(move || identity::resume(&request, &snap))
+                .await
+                .ok()
+                .flatten();
+            if candidate.is_none() {
+                job.issue("Bekleyen uygulama kimliği doğrulanamadı")
+            }
+        }
+    }
+    let mut inventory = None;
+    if candidate.is_some() {
+        if let Some(mut entries) = crate::programs::desktop_inventory(true)
+            .await
+            .filter(|v| !v.is_empty())
+        {
+            entries.extend(
+                other_programs
+                    .iter()
+                    .filter(|p| matches!(p.kind.as_str(), "uwp" | "watched"))
+                    .cloned(),
+            );
+            inventory = Some(entries);
+        } else {
+            job.issue("Kurulum envanteri doğrulanamadı")
+        }
+    }
+    let owner = candidate.filter(|id| {
+        inventory
+            .as_deref()
+            .is_some_and(|all| !identity::conflicts(id, all))
+    });
+    let other_programs = inventory.as_deref().unwrap_or(other_programs);
+    let binaries_before = owner
+        .as_ref()
+        .map(|id| id.snapshot.executables.clone())
+        .unwrap_or_default();
     let mut req = req;
     let protected_paths =
         build_protected_install_paths(other_programs, &req.program_name, &req.program_id);
@@ -2416,7 +3109,14 @@ pub async fn scan_leftovers(
     let tokens_clone = tokens;
     let prot_clone = protected_set.clone();
 
+    job.phase("Kalıntılar taranıyor");
+    let fs_job = job.clone();
+    let binaries_fs = binaries_before.clone();
     let fs_task = tokio::task::spawn_blocking(move || {
+        let job = fs_job;
+        if !job.step() {
+            return Vec::new();
+        }
         let mut items = Vec::new();
         let mut direct_seen = HashSet::new();
 
@@ -2453,6 +3153,7 @@ pub async fn scan_leftovers(
                     let (score, confidence, sel) = score_candidate("trace", req_clone.level);
                     direct_seen.insert(norm);
                     items.push(LeftoverItem {
+                        decision: Default::default(),
                         id: random_id("lo_tr"),
                         category: LeftoverCategory::FileSystem,
                         kind: if is_dir { "directory".into() } else { "file".into() },
@@ -2486,6 +3187,7 @@ pub async fn scan_leftovers(
                     let (score, confidence, sel) = score_candidate("review", req_clone.level);
                     direct_seen.insert(norm);
                     items.push(LeftoverItem {
+                        decision: Default::default(),
                         id: random_id("lo_sq"),
                         category: LeftoverCategory::FileSystem,
                         kind: "directory".into(),
@@ -2527,6 +3229,7 @@ pub async fn scan_leftovers(
                     let (score, confidence, sel) = score_candidate("review", req_clone.level);
                     direct_seen.insert(p.to_string_lossy().to_lowercase());
                     items.push(LeftoverItem {
+                        decision: Default::default(),
                         id: random_id("lo_dir"),
                         category: LeftoverCategory::FileSystem,
                         kind: if is_dir { "directory".into() } else { "file".into() },
@@ -2569,6 +3272,7 @@ pub async fn scan_leftovers(
                 let (score, confidence, sel) = score_candidate("trace", req_clone.level);
                 direct_seen.insert(norm);
                 items.push(LeftoverItem {
+                    decision: Default::default(),
                     id: random_id("lo_tr"),
                     category: LeftoverCategory::FileSystem,
                     kind: if is_dir { "directory".into() } else { "file".into() },
@@ -2588,22 +3292,57 @@ pub async fn scan_leftovers(
         let mut roots: Vec<(PathBuf, &'static str, bool)> = Vec::new();
         let mut shortcut_roots: Vec<PathBuf> = Vec::new();
 
-        if let Ok(v) = std::env::var("APPDATA") {
-            let p = PathBuf::from(&v);
-            roots.push((p.clone(), "AppData\\Roaming", false));
-            let sm_user = p.join("Microsoft").join("Windows").join("Start Menu").join("Programs");
+        // Use Windows Known Folders (redirected-safe) for standard roots and shortcuts.
+        if let Some(p) = crate::windows_system::known_folder_path(
+            crate::windows_system::KnownFolder::RoamingAppData,
+        ) {
+            roots.push((p, "AppData\\Roaming", false));
+        }
+        if let Some(sm_user) = crate::windows_system::known_folder_path(
+            crate::windows_system::KnownFolder::StartMenuPrograms,
+        ) {
             roots.push((sm_user.clone(), "Başlat Menüsü", false));
             shortcut_roots.push(sm_user);
         }
-        if let Ok(v) = std::env::var("LOCALAPPDATA") {
-            let p = PathBuf::from(&v);
+        if let Some(startup) = crate::windows_system::known_folder_path(
+            crate::windows_system::KnownFolder::Startup,
+        ) {
+            if startup.is_dir() {
+                shortcut_roots.push(startup);
+            }
+        }
+        if let Some(p) = crate::windows_system::known_folder_path(
+            crate::windows_system::KnownFolder::LocalAppData,
+        ) {
             roots.push((p.clone(), "AppData\\Local", false));
-            if let Some(parent) = p.parent() {
-                roots.push((parent.join("LocalLow"), "AppData\\LocalLow", false));
+            if let Some(ll) = crate::windows_system::known_folder_path(
+                crate::windows_system::KnownFolder::LocalAppDataLow,
+            ) {
+                roots.push((ll, "AppData\\LocalLow", false));
             }
             if matches!(req_clone.level, LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced) {
                 roots.push((p.join("Programs"), "AppData\\Local\\Programs", true));
                 roots.push((p.join("CrashDumps"), "Çökme dökümleri", true));
+            }
+        }
+        if let Some(desk) = crate::windows_system::known_folder_path(
+            crate::windows_system::KnownFolder::Desktop,
+        ) {
+            shortcut_roots.push(desk);
+        }
+        if let Some(sm_common) = crate::windows_system::known_folder_path(
+            crate::windows_system::KnownFolder::CommonStartMenuPrograms,
+        ) {
+            if matches!(req_clone.level, LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced) {
+                roots.push((sm_common.clone(), "Ortak Başlat Menüsü", false));
+            }
+            shortcut_roots.push(sm_common);
+        }
+        if let Some(pub_desk) = crate::windows_system::known_folder_path(
+            crate::windows_system::KnownFolder::CommonDesktop,
+        ) {
+            if pub_desk.is_dir() {
+                shortcut_roots.push(pub_desk);
             }
         }
         if let Ok(home) = std::env::var("USERPROFILE") {
@@ -2618,8 +3357,6 @@ pub async fn scan_leftovers(
                     roots.push((h.join(folder), label, true));
                 }
             }
-            let desk = h.join("Desktop");
-            shortcut_roots.push(desk);
         }
         if matches!(req_clone.level, LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced) {
             for (env_key, label) in [
@@ -2635,17 +3372,16 @@ pub async fn scan_leftovers(
                     }
                 }
             }
-            if let Ok(v) = std::env::var("PROGRAMDATA") {
-                let p = PathBuf::from(&v);
-                roots.push((p.clone(), "ProgramData", false));
-                let sm_common = p.join("Microsoft").join("Windows").join("Start Menu").join("Programs");
-                roots.push((sm_common.clone(), "Ortak Başlat Menüsü", false));
-                shortcut_roots.push(sm_common);
+            if let Some(p) = crate::windows_system::known_folder_path(
+                crate::windows_system::KnownFolder::ProgramData,
+            ) {
+                roots.push((p, "ProgramData", false));
             }
-            if let Ok(v) = std::env::var("PUBLIC") {
-                let pub_desk = PathBuf::from(v).join("Desktop");
-                if pub_desk.is_dir() {
-                    shortcut_roots.push(pub_desk);
+            if let Some(common_startup) = crate::windows_system::known_folder_path(
+                crate::windows_system::KnownFolder::CommonStartup,
+            ) {
+                if common_startup.is_dir() {
+                    shortcut_roots.push(common_startup);
                 }
             }
             if let Ok(v) = std::env::var("TEMP") {
@@ -2673,6 +3409,7 @@ pub async fn scan_leftovers(
                             let sz = meta.len();
                             let (score, confidence, sel) = score_candidate("review", req_clone.level);
                             items.push(LeftoverItem {
+                                decision: Default::default(),
                                 id: random_id("lo_pf"),
                                 category: LeftoverCategory::FileSystem,
                                 kind: "file".into(),
@@ -2702,7 +3439,10 @@ pub async fn scan_leftovers(
                 .to_lowercase()
         };
         if !matches!(req_clone.level, LeftoverScanLevel::Safe) && !install_loc_norm.is_empty() {
-            let mut binaries = HashSet::new();
+            let mut binaries: HashSet<String> = binaries_fs
+                .iter()
+                .filter_map(|exe| deep::executable_for_install(exe, &install_loc_norm))
+                .collect();
             for base in ["PROGRAMDATA", "LOCALAPPDATA"] {
                 if let Some(dir) = std::env::var_os(base) {
                     for folder in ["ReportArchive", "ReportQueue"] {
@@ -2718,7 +3458,7 @@ pub async fn scan_leftovers(
                     }
                 }
             }
-            if matches!(req_clone.level, LeftoverScanLevel::Advanced) {
+            if matches!(req_clone.level, LeftoverScanLevel::Advanced) && !job.cancelled() {
                 #[cfg(windows)]
                 items.extend(deep::executable_preferences(&install_loc_norm, &mut binaries));
                 if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
@@ -2737,6 +3477,7 @@ pub async fn scan_leftovers(
             &req_clone.program_name,
             &req_clone.program_id,
             req_clone.level,
+            &job,
         ) {
             let norm = lnk_item.path.to_lowercase();
             if direct_seen.insert(norm) {
@@ -2751,8 +3492,13 @@ pub async fn scan_leftovers(
                     roaming.join(r"Microsoft\Internet Explorer\Quick Launch"),
                 ];
                 for mut link in scan_broken_shortcuts_parallel(
-                    &extra, &install_loc_norm, None, &req_clone.program_name,
-                    &req_clone.program_id, req_clone.level,
+                    &extra,
+                    &install_loc_norm,
+                    None,
+                    &req_clone.program_name,
+                    &req_clone.program_id,
+                    req_clone.level,
+                    &job,
                 ) {
                     if direct_seen.insert(link.path.to_lowercase()) {
                         link.selected_by_default = false;
@@ -2761,14 +3507,16 @@ pub async fn scan_leftovers(
                     }
                 }
             }
-            for item in scan_fs_roots_for_tokens(
-                &roots, &tokens_clone, &req_clone.publisher, &prot_clone, req_clone.level,
+            for item in scan_roots(
+                &roots,
+                &tokens_clone,
+                &req_clone.publisher,
+                &prot_clone,
+                req_clone.level,
+                &job,
             ) {
                 if item.category == LeftoverCategory::Shortcut { continue; }
-                let norm = item.path.to_lowercase();
-                if direct_seen.insert(norm) {
-                    items.push(item);
-                }
+                items.push(item);
             }
         }
 
@@ -2776,28 +3524,63 @@ pub async fn scan_leftovers(
     });
 
     #[cfg(windows)]
-    let (fs_res, win_res) = if is_extension || is_uwp {
-        (fs_task.await, Ok(Vec::new()))
+    let (fs_res, win_res, extra_res) = if is_extension || is_uwp {
+        (fs_task.await, Ok(Vec::new()), Ok(Vec::new()))
     } else {
         let req_w = req.clone();
         let prot_w = protected_set.clone();
-        let win_task =
-            tokio::task::spawn_blocking(move || scan_windows_extras_native(&req_w, &prot_w));
-        tokio::join!(fs_task, win_task)
+        let win_job = job.clone();
+        let win_task = tokio::task::spawn_blocking(move || {
+            let res = scan_windows_extras_native(&req_w, &prot_w, &win_job);
+            win_job.mark_provider_complete(Provider::Registry);
+            res
+        });
+        let req_ext = req.clone();
+        let exes_ext = binaries_before.clone();
+        let ext_job = job.clone();
+        let extra_task = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            if matches!(req_ext.level, LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced) {
+                let assoc = associations::scan_associations(&req_ext, &exes_ext, &ext_job);
+                ext_job.record_provider(assoc.result);
+                out.extend(assoc.items);
+            }
+            if matches!(req_ext.level, LeftoverScanLevel::Advanced) {
+                let fw = firewall::scan_firewall_rules(&exes_ext, &ext_job);
+                ext_job.record_provider(fw.result);
+                out.extend(fw.items);
+            }
+            out
+        });
+        tokio::join!(fs_task, win_task, extra_task)
     };
     #[cfg(not(windows))]
-    let (fs_res, win_res): (_, std::result::Result<Vec<LeftoverItem>, _>) =
-        (fs_task.await, Ok(Vec::new()));
+    let (fs_res, win_res, extra_res): (
+        _,
+        std::result::Result<Vec<LeftoverItem>, _>,
+        std::result::Result<Vec<LeftoverItem>, _>,
+    ) = (fs_task.await, Ok(Vec::new()), Ok(Vec::new()));
 
+    let complete = fs_res.is_ok() && win_res.is_ok() && extra_res.is_ok();
+    if fs_res.is_err() {
+        job.issue("Dosya taraması tamamlanamadı");
+        job.mark_provider_issue(Provider::Files, Coverage::Unavailable, Issue::Io);
+    } else {
+        job.mark_provider_complete(Provider::Files);
+    }
+    if win_res.is_err() {
+        job.issue("Windows taraması tamamlanamadı");
+        job.mark_provider_issue(Provider::Registry, Coverage::Unavailable, Issue::Io);
+    }
     let mut items = fs_res.unwrap_or_default();
     let win_items = win_res.unwrap_or_default();
-    let mut seen_all: HashSet<String> = items.iter().map(|i| i.path.to_lowercase()).collect();
+    let extra_items = extra_res.unwrap_or_default();
 
     for tk in &req.trace_registry_keys {
-        let low = tk.to_lowercase();
-        if is_safe_registry_path(tk) && seen_all.insert(low) {
+        if is_safe_registry_path(tk) {
             let (score, confidence, sel) = score_candidate("trace", req.level);
             items.push(LeftoverItem {
+                decision: Default::default(),
                 id: random_id("lo_trreg"),
                 category: LeftoverCategory::Registry,
                 kind: "registry_key".into(),
@@ -2813,11 +3596,9 @@ pub async fn scan_leftovers(
         }
     }
 
-    for wi in win_items {
-        if seen_all.insert(wi.path.to_lowercase()) {
-            items.push(wi);
-        }
-    }
+    items.extend(win_items);
+    items.extend(extra_items);
+    let mut items = evidence::merge(items);
 
     // Shared multi-version runtime root veto: if another version of Python/Java/Node/Rust is installed,
     // never flag the shared runtime root directory.
@@ -2932,11 +3713,36 @@ pub async fn scan_leftovers(
             }
         }
     }
+    job.phase("Sahiplik denetleniyor");
+    let guard_job = job.clone();
+    let mut items = tokio::task::spawn_blocking(move || {
+        policy::apply(
+            &mut items,
+            owner.as_ref().filter(|_| complete && !inferred),
+            &guard_job,
+        );
+        items
+    })
+    .await
+    .unwrap_or_else(|_| {
+        job.issue("Hedef doğrulaması tamamlanamadı");
+        Vec::new()
+    });
+    if job.cancelled() {
+        items.clear();
+        job.issue("Tarama iptal edildi")
+    }
     enforce_default_selection_rules(&mut items);
-    items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.size_bytes.cmp(&a.size_bytes)));
-    let total_bytes = items.iter().map(|i| i.size_bytes).sum();
+    items.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| b.size_bytes.cmp(&a.size_bytes))
+    });
+    let total_bytes = evidence::unique_total_bytes(&items);
 
     LeftoverScanReport {
+        issues: job.issues(),
+        coverage: job.coverage(),
         program_name: req.program_name,
         level: req.level,
         items,
@@ -2946,184 +3752,62 @@ pub async fn scan_leftovers(
     }
 }
 
-#[cfg(windows)]
-fn is_reboot_delete_drive_allowed(clean_path: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
-        fn GetVolumePathNameW(
-            lpsz_file_name: *const u16,
-            lpsz_volume_path_name: *mut u16,
-            cch_buffer_length: u32,
-        ) -> i32;
-    }
-
-    const DRIVE_REMOVABLE: u32 = 2;
-    const DRIVE_REMOTE: u32 = 4;
-    const DRIVE_CDROM: u32 = 5;
-
-    if crate::windows_system::is_unc_or_network_path(clean_path) {
-        return false;
-    }
-    let resolved = crate::windows_system::resolve_subst_path(clean_path)
-        .unwrap_or_else(|_| clean_path.to_path_buf());
-    if crate::windows_system::is_unc_or_network_path(&resolved) {
-        return false;
-    }
-
-    let mut path_w: Vec<u16> = resolved.as_os_str().encode_wide().collect();
-    path_w.push(0);
-    let mut vol_buf = vec![0u16; 512];
-    let vol_root = if unsafe {
-        GetVolumePathNameW(path_w.as_ptr(), vol_buf.as_mut_ptr(), vol_buf.len() as u32)
-    } != 0
-    {
-        let end = vol_buf.iter().position(|&c| c == 0).unwrap_or(0);
-        if end > 0 {
-            let mut vol = String::from_utf16_lossy(&vol_buf[..end]);
-            if !vol.ends_with('\\') {
-                vol.push('\\');
-            }
-            Some(vol)
-        } else {
-            None
-        }
-    } else {
-        None
-    }
-    .or_else(|| {
-        let s = resolved.to_string_lossy();
-        let bytes = s.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            Some(format!("{}:\\", bytes[0] as char))
-        } else {
-            None
-        }
-    });
-
-    let Some(root) = vol_root else {
-        return false;
-    };
-    let mut root_w: Vec<u16> = std::ffi::OsStr::new(&root).encode_wide().collect();
-    root_w.push(0);
-    let drive_type = unsafe { GetDriveTypeW(root_w.as_ptr()) };
-    !matches!(drive_type, DRIVE_REMOVABLE | DRIVE_REMOTE | DRIVE_CDROM)
-}
-
-#[cfg(windows)]
-fn move_file_ex_delete_on_reboot(clean_path: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn MoveFileExW(
-            lp_existing_file_name: *const u16,
-            lp_new_file_name: *const u16,
-            dw_flags: u32,
-        ) -> i32;
-    }
-
-    const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x0000_0004;
-    let target = if clean_path.as_os_str().len() >= 240 && clean_path.is_absolute() {
-        crate::windows_system::to_windows_verbatim_path(clean_path)
-    } else {
-        clean_path.to_path_buf()
-    };
-    let wide: Vec<u16> = target
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    unsafe { MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) != 0 }
-}
-
-#[cfg(windows)]
-fn schedule_delete_on_reboot_sync(path: &Path) -> bool {
-    let clean_path = crate::security::strip_windows_verbatim_prefix(path);
-    if !clean_path.is_absolute()
-        || !is_reboot_delete_drive_allowed(&clean_path)
-        || crate::windows_system::has_reparse_ancestor_or_file(&clean_path)
-    {
-        return false;
-    }
-
-    let fs_root = if clean_path.as_os_str().len() >= 240 {
-        crate::windows_system::to_windows_verbatim_path(&clean_path)
-    } else {
-        clean_path.clone()
-    };
-    let Ok(meta) = std::fs::symlink_metadata(&fs_root) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || crate::windows_system::is_path_reparse_or_offline(&clean_path) {
-        return false;
-    }
-    if !meta.is_dir() {
-        return move_file_ex_delete_on_reboot(&clean_path);
-    }
-
-    // MoveFileExW(..., MOVEFILE_DELAY_UNTIL_REBOOT) fails on non-empty directories with
-    // STATUS_DIRECTORY_NOT_EMPTY, so schedule child files first and directories post-order.
-    let mut dirs_post_order: Vec<PathBuf> = Vec::new();
-    let mut stack: Vec<PathBuf> = vec![clean_path];
-    while let Some(dir) = stack.pop() {
-        let fs_dir = if dir.as_os_str().len() >= 240 && dir.is_absolute() {
-            crate::windows_system::to_windows_verbatim_path(&dir)
-        } else {
-            dir.clone()
-        };
-        let Ok(entries) = std::fs::read_dir(&fs_dir) else {
-            return false;
-        };
-        dirs_post_order.push(dir);
-        for entry in entries.flatten() {
-            let ep = entry.path();
-            let clean_ep = crate::security::strip_windows_verbatim_prefix(&ep);
-            let fs_ep = if clean_ep.as_os_str().len() >= 240 && clean_ep.is_absolute() {
-                crate::windows_system::to_windows_verbatim_path(&clean_ep)
-            } else {
-                clean_ep.clone()
-            };
-            let Ok(m) = std::fs::symlink_metadata(&fs_ep) else {
-                return false;
-            };
-            if m.file_type().is_symlink()
-                || crate::windows_system::is_path_reparse_or_offline(&clean_ep)
-            {
-                return false;
-            }
-            if m.is_dir() {
-                stack.push(clean_ep);
-            } else if !move_file_ex_delete_on_reboot(&clean_ep) {
-                return false;
-            }
-        }
-    }
-
-    for dir in dirs_post_order.into_iter().rev() {
-        if !move_file_ex_delete_on_reboot(&dir) {
-            return false;
-        }
-    }
-    true
-}
-
-#[cfg(windows)]
-async fn schedule_delete_on_reboot(path: &Path) -> bool {
-    let owned = path.to_path_buf();
-    tokio::task::spawn_blocking(move || schedule_delete_on_reboot_sync(&owned))
-        .await
-        .unwrap_or(false)
-}
-
-/// Cleans selected leftover items with mandatory targeted `.reg` backup (aborting registry
-/// deletions if backup fails), Recycle Bin default, `MoveFileExW` reboot scheduling for locked
-/// files, and post-clean verification per item.
+/// Only a live preview can authorize a mutation. Reboot retries always rescan.
 pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
+    clean_with_job(req, Job::default()).await
+}
+
+pub async fn clean_with_job(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanReport {
+    job.phase("Hedefler doğrulanıyor");
     let _op_guard = crate::CriticalOpGuard::enter();
     let start = Instant::now();
+    let program_name = req.program_name.clone();
+    let report = clean_verified(req, job).await;
+    let _ = append_uninstall_history(UninstallHistoryEntry {
+        id: random_id("lo_hist"),
+        program_name: format!("Kalıntılar: {}", program_name),
+        publisher: "SweeperWin".into(),
+        version: "—".into(),
+        mode: "leftovers".into(),
+        bytes_freed: report.bytes_freed,
+        leftovers_removed: report.deleted_count,
+        timestamp: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        duration_ms: start.elapsed().as_millis() as u64,
+        success: report.failed_items.is_empty(),
+    })
+    .await;
+
+    report
+}
+
+async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanReport {
+    let target_lock_key = format!(
+        "{}|{}|{}",
+        req.kind.to_ascii_lowercase(),
+        req.program_id.to_ascii_lowercase(),
+        req.program_name.to_ascii_lowercase()
+    );
+    let Some(_clean_guard) = jobs::TargetCleanGuard::try_acquire(&target_lock_key) else {
+        let mut verification = Vec::with_capacity(req.items.len());
+        let mut failed_items = Vec::with_capacity(req.items.len());
+        for item in &req.items {
+            failed_items.push(item.path.clone());
+            verification.push(LeftoverVerificationItem {
+                path: item.path.clone(),
+                status: LeftoverVerificationStatus::Kept,
+                detail: "Aynı hedef için başka bir temizlik sürüyor".into(),
+            });
+        }
+        return LeftoverCleanReport {
+            deleted_count: 0,
+            bytes_freed: 0,
+            scheduled_for_reboot: Vec::new(),
+            failed_items,
+            registry_backup_file: None,
+            registry_backup_aborted: false,
+            verification,
+        };
+    };
     let is_extension_clean = req.kind.trim().eq_ignore_ascii_case("extension");
     let allow_ext_id = if is_extension_clean {
         extract_extension_id(&req.program_id, "")
@@ -3168,7 +3852,7 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
         reg_paths.push(r"HKCU\Environment".to_string());
     }
 
-    let (registry_backup_file, registry_backup_aborted) = if !reg_paths.is_empty() {
+    let (registry_backup_file, registry_backup_aborted) = if !job.cancelled() && !reg_paths.is_empty() {
         match export_registry_keys_snapshot(
             Some(format!("Kalıntı Yedeği: {}", req.program_name)),
             &reg_paths,
@@ -3184,12 +3868,71 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
 
     let mut deleted_count = 0usize;
     let mut bytes_freed = 0u64;
-    let mut scheduled_for_reboot = Vec::new();
+    let scheduled_for_reboot = Vec::new();
     let mut failed_items = Vec::new();
     let mut verification = Vec::with_capacity(req.items.len());
-    let excluded = deep::excluded_paths(&crate::settings::load_settings_sync());
-
+    let settings = crate::settings::load_settings().await;
+    let excluded = deep::excluded_paths(&settings);
+    let mut active = Vec::new();
+    if !job.cancelled() && req.items.iter().any(|i| i.decision.selectable) {
+        active = crate::programs::desktop_inventory(true)
+            .await
+            .unwrap_or_default();
+        if !active.is_empty() {
+            if req.kind == "uwp" {
+                let apps = crate::programs::list_uwp_apps().await;
+                if apps.is_empty() {
+                    active.clear()
+                } else {
+                    active.extend(apps)
+                }
+            }
+            if !active.is_empty() {
+                active.extend(crate::programs::list_traced_programs().await)
+            }
+        }
+    }
+    let active = std::sync::Arc::new(active);
+    let mut retry = false;
+    job.phase("Temizleniyor");
     for item in &req.items {
+        let excluded_item =
+            matches!(
+                item.category,
+                LeftoverCategory::FileSystem | LeftoverCategory::Shortcut
+            ) && is_path_conflicting_with_installed(Path::new(&item.path), &excluded);
+        let check = item.clone();
+        let inventory = active.clone();
+        let guard = job.clone();
+        let owner = (
+            req.program_id.clone(),
+            req.program_name.clone(),
+            req.kind.clone(),
+        );
+        let valid = job.step()
+            && item.decision.selectable
+            && !excluded_item
+            && tokio::task::spawn_blocking(move || {
+                policy::valid(&check, &owner, &inventory, &guard)
+            })
+            .await
+            .unwrap_or(false);
+        if !valid || job.cancelled() {
+            let detail = if job.cancelled() {
+                "İptal edildi"
+            } else if excluded_item {
+                "Hariç tutulan hedef korundu"
+            } else {
+                "Hedef değişti veya sahiplik doğrulanamadı"
+            };
+            failed_items.push(item.path.clone());
+            verification.push(LeftoverVerificationItem {
+                path: item.path.clone(),
+                status: LeftoverVerificationStatus::Kept,
+                detail: detail.into(),
+            });
+            continue;
+        }
         match item.category {
             LeftoverCategory::FileSystem | LeftoverCategory::Shortcut => {
                 if extension_browser_running {
@@ -3223,18 +3966,7 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
                     });
                     continue;
                 }
-                if let Err(e) = tokio::fs::symlink_metadata(&lex_p).await {
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        deleted_count += 1;
-                        verification.push(LeftoverVerificationItem {
-                            path: item.path.clone(),
-                            status: LeftoverVerificationStatus::Removed,
-                            detail: "Zaten yok".into(),
-                        });
-                        continue;
-                    }
-                }
-                let (clean_real, meta) = match crate::security::validate_and_canonicalize_destructive_path(
+                let (clean_real, _) = match crate::security::validate_and_canonicalize_destructive_path(
                     raw_p,
                     crate::security::DestructivePathCheck {
                         target_name: &req.program_name,
@@ -3257,23 +3989,31 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
                         continue;
                     }
                 };
-                let removed = match req.delete_mode {
-                    LeftoverDeleteMode::RecycleBin => {
-                        crate::windows_system::move_to_recycle_bin(&clean_real)
-                            .await
-                            .is_ok()
+                let candidate = item.clone();
+                let guard = job.clone();
+                let mode = req.delete_mode;
+                let path = clean_real.clone();
+                let removal = tokio::task::spawn_blocking(move || {
+                    if !path.to_string_lossy().eq_ignore_ascii_case(&candidate.path)
+                        || guard.cancelled()
+                    {
+                        return Err(std::io::ErrorKind::Interrupted.into());
                     }
-                    LeftoverDeleteMode::Permanent => {
-                        crate::windows_system::clear_read_only_if_needed(&clean_real).await;
-                        if meta.is_dir() {
-                            tokio::fs::remove_dir_all(&clean_real).await.is_ok()
-                        } else {
-                            tokio::fs::remove_file(&clean_real).await.is_ok()
+                    match mode {
+                        LeftoverDeleteMode::RecycleBin => {
+                            // REVIEW #3: SHFileOperationW re-resolves by path without holding
+                            // a write-locked handle across deletion, so it cannot guarantee
+                            // TOCTOU-free identity/content/emptiness. Fail closed with Kept.
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::Unsupported,
+                                "recycle_bin_unlocked",
+                            ));
                         }
+                        LeftoverDeleteMode::Permanent => policy::remove_permanent(&candidate, &guard),
                     }
-                };
-
-                if removed && !clean_real.exists() {
+                }).await.unwrap_or_else(|_| Err(std::io::Error::other("Temizlik işçisi durdu")));
+                if removal.is_ok() && matches!(tokio::fs::try_exists(&clean_real).await, Ok(false))
+                {
                     deleted_count += 1;
                     bytes_freed = bytes_freed.saturating_add(item.size_bytes);
                     verification.push(LeftoverVerificationItem {
@@ -3281,27 +4021,43 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
                         status: LeftoverVerificationStatus::Removed,
                         detail: "Doğrulandı".into(),
                     });
+                } else if removal
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::Unsupported)
+                {
+                    failed_items.push(item.path.clone());
+                    verification.push(LeftoverVerificationItem {
+                        path: item.path.clone(),
+                        status: LeftoverVerificationStatus::Kept,
+                        detail: "Geri Dönüşüm Kutusu işleminde nesne kilidi korunamadığı için hedef korundu; kalıcı silme kullanın".into(),
+                    });
                 } else {
-                    #[cfg(windows)]
-                    if req.schedule_locked_on_reboot
-                        && clean_real.exists()
-                        && schedule_delete_on_reboot(&clean_real).await
-                    {
-                        scheduled_for_reboot.push(item.path.clone());
-                        verification.push(LeftoverVerificationItem {
-                            path: item.path.clone(),
-                            status: LeftoverVerificationStatus::AfterRestart,
-                            detail: "Yeniden başlatmada silinecek".into(),
-                        });
-                        continue;
-                    }
+                    let code = removal.err().and_then(|e| e.raw_os_error());
+                    let detail = match code {
+                        Some(32 | 33) => {
+                            retry |= req.schedule_locked_on_reboot;
+                            "Dosya kilitli • yeniden tarayın"
+                        }
+                        Some(5) => "Erişim reddedildi",
+                        _ => "Silme doğrulanamadı",
+                    };
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
                         path: item.path.clone(),
                         status: LeftoverVerificationStatus::StillPresent,
-                        detail: "Silinemedi".into(),
+                        detail: detail.into(),
                     });
                 }
+            }
+            LeftoverCategory::Firewall => {
+                // Firewall rules are strictly report-only and never deleted.
+                failed_items.push(item.path.clone());
+                verification.push(LeftoverVerificationItem {
+                    path: item.path.clone(),
+                    status: LeftoverVerificationStatus::Kept,
+                    detail: "Güvenlik duvarı kuralları yalnızca raporlanır".into(),
+                });
             }
             LeftoverCategory::Registry => {
                 if registry_backup_aborted {
@@ -3327,9 +4083,12 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
                 #[cfg(windows)]
                 {
                     let reg_path = item.path.clone();
-                    let ok = tokio::task::spawn_blocking(move || delete_registry_item_native(&reg_path))
-                        .await
-                        .unwrap_or(false);
+                    let expected = policy::expected(item);
+                    let ok = tokio::task::spawn_blocking(move || {
+                        delete_registry_item_native(&reg_path, expected)
+                    })
+                    .await
+                    .unwrap_or(false);
                     if ok {
                         deleted_count += 1;
                         verification.push(LeftoverVerificationItem {
@@ -3348,11 +4107,11 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
                 }
                 #[cfg(not(windows))]
                 {
-                    deleted_count += 1;
+                    failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
                         path: item.path.clone(),
-                        status: LeftoverVerificationStatus::Removed,
-                        detail: "Simülasyon".into(),
+                        status: LeftoverVerificationStatus::Kept,
+                        detail: "Bu işlem bu platformda desteklenmiyor".into(),
                     });
                 }
             }
@@ -3386,11 +4145,11 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
                 }
                 #[cfg(not(windows))]
                 {
-                    deleted_count += 1;
+                    failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
                         path: item.path.clone(),
-                        status: LeftoverVerificationStatus::Removed,
-                        detail: "Simülasyon".into(),
+                        status: LeftoverVerificationStatus::Kept,
+                        detail: "Bu işlem bu platformda desteklenmiyor".into(),
                     });
                 }
             }
@@ -3418,6 +4177,15 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
                         .creation_flags(CREATE_NO_WINDOW);
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(8), stop.status()).await;
 
+                    if job.cancelled() || !policy::unchanged(item, &job) {
+                        failed_items.push(item.path.clone());
+                        verification.push(LeftoverVerificationItem {
+                            path: item.path.clone(),
+                            status: LeftoverVerificationStatus::Kept,
+                            detail: "Silme durduruldu • servis durumu değişmiş olabilir".into(),
+                        });
+                        continue;
+                    }
                     let mut del = tokio::process::Command::new(&sc_bin);
                     del.args(["delete", name])
                         .stdout(std::process::Stdio::null())
@@ -3442,11 +4210,11 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
                 }
                 #[cfg(not(windows))]
                 {
-                    deleted_count += 1;
+                    failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
                         path: item.path.clone(),
-                        status: LeftoverVerificationStatus::Removed,
-                        detail: "Simülasyon".into(),
+                        status: LeftoverVerificationStatus::Kept,
+                        detail: "Bu işlem bu platformda desteklenmiyor".into(),
                     });
                 }
             }
@@ -3463,9 +4231,12 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
                 #[cfg(windows)]
                 {
                     let target = item.path.trim().to_string();
-                    let ok = tokio::task::spawn_blocking(move || remove_user_env_path_segment_native(&target))
-                        .await
-                        .unwrap_or(false);
+                    let expected = policy::expected(item);
+                    let ok = tokio::task::spawn_blocking(move || {
+                        remove_user_env_path_segment_native(&target, expected)
+                    })
+                    .await
+                    .unwrap_or(false);
                     if ok {
                         deleted_count += 1;
                         verification.push(LeftoverVerificationItem {
@@ -3484,31 +4255,22 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
                 }
                 #[cfg(not(windows))]
                 {
-                    deleted_count += 1;
+                    failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
                         path: item.path.clone(),
-                        status: LeftoverVerificationStatus::Removed,
-                        detail: "Simülasyon".into(),
+                        status: LeftoverVerificationStatus::Kept,
+                        detail: "Bu işlem bu platformda desteklenmiyor".into(),
                     });
                 }
             }
         }
     }
 
-    let _ = append_uninstall_history(UninstallHistoryEntry {
-        id: random_id("lo_hist"),
-        program_name: format!("Kalıntılar: {}", req.program_name),
-        publisher: "SweeperWin".into(),
-        version: "—".into(),
-        mode: "leftovers".into(),
-        bytes_freed,
-        leftovers_removed: deleted_count,
-        timestamp: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        duration_ms: start.elapsed().as_millis() as u64,
-        success: failed_items.is_empty(),
-    })
-    .await;
-
+    if retry && !job.cancelled() {
+        if let Some(entry) = req.items.iter().find_map(policy::pending) {
+            let _ = add_pending_scan(entry).await;
+        }
+    }
     LeftoverCleanReport {
         deleted_count,
         bytes_freed,
@@ -3524,6 +4286,8 @@ pub async fn clean_leftovers(req: LeftoverCleanRequest) -> LeftoverCleanReport {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingLeftoverScan {
+    #[serde(default)]
+    pub snapshot: Option<identity::Snapshot>,
     pub id: String,
     #[serde(default)]
     pub program_id: String,
@@ -3622,8 +4386,23 @@ pub async fn add_pending_scan(
     }
 
     let mut list = list_pending_scans().await;
+    if entry.snapshot.is_none() {
+        entry.snapshot = list
+            .iter()
+            .find(|p| {
+                p.program_id == entry.program_id
+                    && p.program_name == entry.program_name
+                    && p.kind == entry.kind
+                    && p.install_location == entry.install_location
+            })
+            .and_then(|p| p.snapshot.clone());
+    }
     list.retain(|existing| {
-        let same_id = !entry.program_id.trim().is_empty()
+        let same_id = existing.kind == entry.kind
+            && existing.profile == entry.profile
+            && existing.browser == entry.browser
+            && existing.install_location.eq_ignore_ascii_case(&entry.install_location)
+            && !entry.program_id.trim().is_empty()
             && !existing.program_id.trim().is_empty()
             && existing
                 .program_id
@@ -3631,7 +4410,11 @@ pub async fn add_pending_scan(
         let same_name = existing
             .program_name
             .eq_ignore_ascii_case(entry.program_name.trim());
-        !(same_id || same_name)
+        !(same_id
+            || (entry.program_id.is_empty()
+                && existing.program_id.is_empty()
+                && same_name
+                && existing.install_location == entry.install_location))
     });
     list.insert(0, entry);
     list.truncate(50);

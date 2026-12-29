@@ -812,3 +812,216 @@ pub fn constant_time_token_match(a: &str, b: &str) -> bool {
     }
     bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
+
+/// Reason a candidate target path was rejected by strict validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathRejectReason {
+    Empty,
+    NullByte,
+    Relative,
+    DriveRelative,
+    UncOrNetwork,
+    DevicePath,
+    AlternateDataStream,
+    Traversal,
+    UnexpandedEnvVar,
+    AmbiguousShortName,
+    TrailingDotOrSpace,
+    InvalidVerbatim,
+}
+
+/// Strictly validates a Windows/local absolute target path without touching the filesystem.
+/// Rejects relative, drive-relative (`C:foo`), UNC, device (`\\.\`), ADS, NUL, `..`,
+/// unexpanded `%VAR%`, ambiguous 8.3 short names (`~1`..`~9`), and trailing dot/space.
+pub fn validate_safe_target_path(raw: &str) -> std::result::Result<PathBuf, PathRejectReason> {
+    if raw.is_empty() || raw.trim().is_empty() {
+        return Err(PathRejectReason::Empty);
+    }
+    if raw.contains('\0') {
+        return Err(PathRejectReason::NullByte);
+    }
+    if raw.contains('%') {
+        let mut chars = raw.split('%').skip(1);
+        if let Some(first) = chars.next() {
+            if !first.is_empty() && raw.matches('%').count() >= 2 {
+                return Err(PathRejectReason::UnexpandedEnvVar);
+            }
+        }
+    }
+    if raw.ends_with(' ') || raw.ends_with('.') {
+        return Err(PathRejectReason::TrailingDotOrSpace);
+    }
+    let trimmed = raw.trim();
+    if trimmed.starts_with(r"\\.\") || trimmed.starts_with("//./") {
+        return Err(PathRejectReason::DevicePath);
+    }
+    let is_verbatim_unc = trimmed
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\"));
+    if is_verbatim_unc {
+        return Err(PathRejectReason::UncOrNetwork);
+    }
+    let candidate = if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        // Accept verbatim long path only if it wraps a drive-letter absolute path.
+        let bytes = rest.as_bytes();
+        if bytes.len() < 3
+            || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':'
+            || (bytes[2] != b'\\' && bytes[2] != b'/')
+        {
+            return Err(PathRejectReason::InvalidVerbatim);
+        }
+        rest
+    } else {
+        trimmed
+    };
+
+    if candidate.starts_with(r"\\") || candidate.starts_with("//") {
+        return Err(PathRejectReason::UncOrNetwork);
+    }
+
+    let bytes = candidate.as_bytes();
+    if cfg!(windows) {
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            if bytes.len() < 3 || (bytes[2] != b'\\' && bytes[2] != b'/') {
+                return Err(PathRejectReason::DriveRelative);
+            }
+            // Any colon after the drive prefix indicates an NTFS Alternate Data Stream (ADS).
+            if candidate.get(2..).is_some_and(|tail| tail.contains(':')) {
+                return Err(PathRejectReason::AlternateDataStream);
+            }
+        } else {
+            return Err(PathRejectReason::Relative);
+        }
+    } else if !candidate.starts_with('/') {
+        return Err(PathRejectReason::Relative);
+    }
+
+    let sep_norm = candidate.replace('/', "\\");
+    let body = if cfg!(windows) {
+        sep_norm.get(3..).unwrap_or("")
+    } else {
+        sep_norm.trim_start_matches('\\')
+    };
+
+    for seg in body.split('\\') {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == ".." {
+            return Err(PathRejectReason::Traversal);
+        }
+        if seg.ends_with('.') || seg.ends_with(' ') {
+            return Err(PathRejectReason::TrailingDotOrSpace);
+        }
+        if seg.contains('~') && is_ambiguous_short_name_segment(seg) {
+            return Err(PathRejectReason::AmbiguousShortName);
+        }
+    }
+
+    Ok(PathBuf::from(sep_norm))
+}
+
+fn is_ambiguous_short_name_segment(seg: &str) -> bool {
+    let base = seg.split('.').next().unwrap_or(seg);
+    if let Some((_, suffix)) = base.rsplit_once('~') {
+        !suffix.is_empty() && suffix.len() <= 4 && suffix.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        false
+    }
+}
+
+/// Returns `true` if a registry key path targets a protected Windows system hive/tree
+/// where direct writes are strictly forbidden (`SAM`, `SECURITY`, `SYSTEM`, `Policies`,
+/// `UserChoice`, and Windows Installer database).
+pub fn is_protected_registry_write_subkey(subkey: &str) -> bool {
+    let norm = subkey.trim().trim_start_matches('\\').replace('/', "\\").to_ascii_lowercase();
+    if norm.is_empty() {
+        return true;
+    }
+    const FORBIDDEN_PREFIXES: &[&str] = &[
+        "sam",
+        "security",
+        "system",
+        "software\\policies",
+        "software\\wow6432node\\policies",
+        "software\\microsoft\\windows\\currentversion\\policies",
+        "software\\microsoft\\windows\\currentversion\\installer",
+        "software\\classes\\installer",
+        "software\\wow6432node\\microsoft\\windows\\currentversion\\installer",
+    ];
+    for prefix in FORBIDDEN_PREFIXES {
+        if norm == *prefix || norm.starts_with(&format!("{prefix}\\")) {
+            return true;
+        }
+    }
+    // Block FileExts\...\UserChoice everywhere.
+    norm.contains("\\userchoice") || norm.ends_with("userchoice")
+}
+
+/// Component-boundary relationship between two normalized paths (`App` never matches `App2`).
+pub fn paths_share_component_boundary(parent: &Path, candidate: &Path, case_sensitive: bool) -> bool {
+    let norm_p = normalize_lexical(parent).to_string_lossy().replace('/', "\\");
+    let norm_c = normalize_lexical(candidate).to_string_lossy().replace('/', "\\");
+    let (p, c) = if case_sensitive {
+        (norm_p.trim_end_matches('\\').to_string(), norm_c.trim_end_matches('\\').to_string())
+    } else {
+        (
+            norm_p.trim_end_matches('\\').to_ascii_lowercase(),
+            norm_c.trim_end_matches('\\').to_ascii_lowercase(),
+        )
+    };
+    if p.len() <= 3 || c.len() <= 3 {
+        return false;
+    }
+    c == p || c.starts_with(&format!("{p}\\")) || p.starts_with(&format!("{c}\\"))
+}
+
+/// Parses a command string strictly into its direct executable path (rejecting
+/// `cmd /c`, `powershell`/`pwsh`, `rundll32`, `msiexec`, unquoted ambiguous commands,
+/// and argument-only references).
+pub fn parse_direct_exe_command(raw_cmd: &str) -> Option<(String, String)> {
+    let trimmed = raw_cmd.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    let (exe, rest) = if let Some(after_quote) = trimmed.strip_prefix('"') {
+        let end_quote = after_quote.find('"')?;
+        let exe_part = after_quote.get(..end_quote)?.trim();
+        let tail = after_quote.get(end_quote + 1..)?.trim();
+        (exe_part, tail)
+    } else {
+        // Reject unquoted paths containing spaces before `.exe` unless the command itself is a clean single path.
+        let lower = trimmed.to_ascii_lowercase();
+        let exe_idx = lower.find(".exe")?;
+        let candidate = trimmed.get(..exe_idx + 4)?.trim();
+        let tail = trimmed.get(exe_idx + 4..)?.trim();
+        if candidate.contains(' ') {
+            return None;
+        }
+        (candidate, tail)
+    };
+    if !exe.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    let file_name = Path::new(exe)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    if matches!(
+        file_name.as_str(),
+        "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "rundll32.exe"
+            | "msiexec.exe"
+            | "wscript.exe"
+            | "cscript.exe"
+            | "mshta.exe"
+            | "regsvr32.exe"
+    ) {
+        return None;
+    }
+    validate_safe_target_path(exe).ok()?;
+    Some((exe.to_string(), rest.to_string()))
+}

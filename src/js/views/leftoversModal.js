@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { groupDumpRows, groupDumpResults } from './leftoverGroups.js';
+import { canBulkSelect, groupDumpRows, groupDumpResults } from './leftoverGroups.js';
 import { icons } from '../icons.js';
 import * as shell from '../shell.js';
 import { emit, escapeHtml, formatBytes, notifyDataMutated, showToast, state } from '../state.js';
@@ -84,6 +84,30 @@ export function openLeftoversModal(program, options = {}) {
   let cleaning = false;
   let isClosed = false;
   let scanSeq = 0;
+  let activeJob = null;
+  let timer;
+  const stopProgress = (cancel = false) => {
+    clearInterval(timer);
+    if (cancel && activeJob) void api.leftoverJob(activeJob, true).catch(() => {});
+    activeJob = null;
+  };
+  const watchProgress = (id) => {
+    stopProgress(true);
+    activeJob = id;
+    let polling = false;
+    timer = setInterval(async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        const status = await api.leftoverJob(id);
+        if (isClosed || id !== activeJob || !status.phase) return;
+        const el = root.querySelector('#lo-progress');
+        if (el) el.textContent = status.cancelled ? 'İptal ediliyor…' :
+          status.phase + (status.visited ? ' • ' + status.visited.toLocaleString('tr-TR') : '');
+      } catch (_) { /* The main request reports errors. */ }
+      finally { polling = false; }
+    }, 450);
+  };
   let renderListToken = 0;
   let report = null;
   let verificationReport = null;
@@ -94,10 +118,11 @@ export function openLeftoversModal(program, options = {}) {
 
   const close = (restoreFocus = true) => {
     if (isClosed) return;
-    const noItemsFound = !loading && report && Array.isArray(report.items) && report.items.length === 0;
+    const noItemsFound = !loading && report && !report.issues?.length && Array.isArray(report.items) && report.items.length === 0;
     if (noItemsFound || verificationReport?.fullSuccess) {
       void clearPendingIfNeeded();
     }
+    stopProgress(true);
     isClosed = true;
     renderListToken += 1;
     if (registeredInStack && typeof shell.unregisterModal === 'function') {
@@ -141,6 +166,7 @@ export function openLeftoversModal(program, options = {}) {
 
   activeCleanup = (restoreFocus = true) => {
     if (isClosed) return;
+    stopProgress(true);
     isClosed = true;
     renderListToken += 1;
     if (registeredInStack && typeof shell.unregisterModal === 'function') {
@@ -191,6 +217,7 @@ export function openLeftoversModal(program, options = {}) {
     const reasonText = String(item.reason || '');
     const detailText = String(item.matchDetail || '');
     const showDetail = detailText && !reasonText.includes(detailText);
+    const evidence = (item.evidence || []).join(' • ');
     const riskText = Array.isArray(item.riskFlags) && item.riskFlags.length > 0
       ? item.riskFlags.join(', ')
       : '';
@@ -201,10 +228,10 @@ export function openLeftoversModal(program, options = {}) {
     row.className = 'sw-row-opt flex items-center justify-between gap-md px-md py-sm rounded-md hover:bg-light-surface-container/60 dark:hover:bg-dark-surface-container-high/40 transition-colors duration-state-change';
     row.innerHTML = `
       <label class="flex items-center gap-md min-w-0 flex-1 cursor-pointer">
-        <input type="checkbox" data-lo-cb="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.path)}" ${checked ? 'checked' : ''} class="w-4 h-4 rounded-sm accent-[var(--sw-accent)] shrink-0" />
+        <input type="checkbox" data-lo-cb="${escapeHtml(item.id)}" ${item.selectable ? '' : 'disabled'} aria-label="${escapeHtml(item.path)}" ${checked ? 'checked' : ''} class="w-4 h-4 rounded-sm accent-[var(--sw-accent)] shrink-0" />
         <div class="flex flex-col min-w-0">
           <span title="${escapeHtml(item.path)}" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(item.path)}</span>
-          <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(reasonText)}${showDetail ? ` • ${escapeHtml(detailText)}` : ''}</span>
+          <span title="${escapeHtml(evidence)}" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(reasonText)}${showDetail ? ` • ${escapeHtml(detailText)}` : ''}</span>
           ${riskText ? `<span class="font-label text-label-sm text-warning truncate">Risk: ${escapeHtml(riskText)}</span>` : ''}
         </div>
       </label>
@@ -248,11 +275,11 @@ export function openLeftoversModal(program, options = {}) {
     const myToken = ++renderListToken;
 
     if (loading) {
-      listWrap.innerHTML = `<div class="py-2xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Dosya sistemi, kısayollar, kayıt defteri ve servisler taranıyor...</div>`;
+      listWrap.innerHTML = `<div class="py-2xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant" id="lo-progress">Kalıntılar taranıyor…</div>`;
       return;
     }
     if (filtered.length === 0) {
-      listWrap.innerHTML = `<div class="py-2xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Kalıntı bulunamadı</div>`;
+      listWrap.innerHTML = `<div class="py-2xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">${report?.issues?.length ? 'Tarama tamamlanamadı' : 'Kalıntı bulunamadı'}</div>`;
       syncFooterSelection();
       return;
     }
@@ -319,7 +346,7 @@ export function openLeftoversModal(program, options = {}) {
     if (isClosed) return;
     const prevListScroll = document.getElementById('lo-list-wrap')?.scrollTop ?? 0;
     const allItems = report?.items || [];
-    const selectedItems = allItems.filter((it) => selectedIds.has(it.id));
+    const selectedItems = allItems.filter((it) => it.selectable && selectedIds.has(it.id));
     const selectedBytes = selectedItems.reduce((sum, it) => sum + (Number(it.sizeBytes) || 0), 0);
     const controlsDisabled = Boolean(loading || cleaning || verificationReport);
 
@@ -414,13 +441,20 @@ export function openLeftoversModal(program, options = {}) {
 
             ${!verificationReport ? `
               <div class="flex items-center gap-xs flex-wrap">
-                <button type="button" id="lo-select-all" ${controlsDisabled || allItems.length === 0 ? 'disabled' : ''} class="px-sm py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:opacity-85 ${controlsDisabled || allItems.length === 0 ? 'opacity-50' : ''}">Yüksek ve Orta Güveni Seç</button>
                 <button type="button" id="lo-clear-all" ${controlsDisabled || allItems.length === 0 ? 'disabled' : ''} class="px-sm py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:opacity-85 ${controlsDisabled || allItems.length === 0 ? 'opacity-50' : ''}">Seçimi Kaldır</button>
                 <button type="button" id="lo-select-safe" ${controlsDisabled || allItems.length === 0 ? 'disabled' : ''} class="px-sm py-xs rounded-full bg-light-primary/15 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary font-label text-label-sm hover:opacity-85 ${controlsDisabled || allItems.length === 0 ? 'opacity-50' : ''}">Önerilenleri Seç</button>
               </div>
             ` : ''}
           </div>
 
+          ${(() => {
+            const covWarnings = Array.isArray(report?.coverage)
+              ? report.coverage.filter((c) => c && c.coverage && c.coverage !== 'complete').map((c) => c.provider + ': ' + c.coverage)
+              : [];
+            const parts = [...(report?.issues || []), ...covWarnings];
+            return parts.length ? `<div role="status" class="text-warning text-label-sm">Kısmi tarama • ${escapeHtml(parts.join(' • '))}</div>` : '';
+          })()}
+          ${cleaning ? '<div role="status" id="lo-progress">Temizleniyor…</div><button type="button" id="lo-stop">Durdur</button>' : ''}
           <!-- Scrollable List -->
           <div id="lo-list-wrap" class="max-h-[340px] min-h-[140px] overflow-y-auto flex flex-col gap-xs pr-xs">
             ${verificationSummaryHtml}
@@ -507,16 +541,6 @@ export function openLeftoversModal(program, options = {}) {
       });
     });
 
-    document.getElementById('lo-select-all')?.addEventListener('click', () => {
-      if (controlsDisabled) return;
-      const filtered = (report?.items || []).filter((it) => matchesFilter(it, catFilter, confFilter));
-      for (const it of filtered) {
-        if (it.confidence !== 'review' && !it.riskFlags?.length) selectedIds.add(it.id);
-      }
-      root.querySelectorAll('#lo-list-wrap [data-lo-cb]').forEach(syncCheckbox);
-      syncFooterSelection();
-    });
-
     document.getElementById('lo-clear-all')?.addEventListener('click', () => {
       if (controlsDisabled) return;
       const filtered = (report?.items || []).filter((it) => matchesFilter(it, catFilter, confFilter));
@@ -529,11 +553,7 @@ export function openLeftoversModal(program, options = {}) {
       if (controlsDisabled) return;
       const filtered = (report?.items || []).filter((it) => matchesFilter(it, catFilter, confFilter));
       for (const it of filtered) {
-        if (it.selectedByDefault && !it.riskFlags?.length) {
-          selectedIds.add(it.id);
-        } else {
-          selectedIds.delete(it.id);
-        }
+        if (canBulkSelect(it)) selectedIds.add(it.id);
       }
       root.querySelectorAll('#lo-list-wrap [data-lo-cb]').forEach(syncCheckbox);
       syncFooterSelection();
@@ -549,7 +569,7 @@ export function openLeftoversModal(program, options = {}) {
       if (prevListScroll > 0) listWrap.scrollTop = prevListScroll;
       listWrap.addEventListener('change', (e) => {
         const cb = e.target?.closest?.('[data-lo-cb]');
-        if (!cb) return;
+        if (!cb || cb.disabled) return;
         const id = cb.getAttribute('data-lo-cb');
         if (!id) return;
         for (const member of groupMembers.get(id) || [id]) {
@@ -588,19 +608,26 @@ export function openLeftoversModal(program, options = {}) {
 
     document.getElementById('lo-done-btn')?.addEventListener('click', () => close(true));
 
+    document.getElementById('lo-stop')?.addEventListener('click', () => {
+      if (activeJob) void api.leftoverJob(activeJob, true).catch(() => {});
+    });
     document.getElementById('lo-clean-btn')?.addEventListener('click', async () => {
-      const toClean = (report?.items || []).filter((it) => selectedIds.has(it.id));
+      const toClean = (report?.items || []).filter((it) => it.selectable && selectedIds.has(it.id));
       if (toClean.length === 0 || cleaning) return;
       const cleanBytes = toClean.reduce((sum, it) => sum + (Number(it.sizeBytes) || 0), 0);
       const hasReg = toClean.some((it) => it.category === 'registry');
       const reviewCount = toClean.filter(it => it.confidence === 'review' || it.riskFlags?.length).length;
       const reviewNote = reviewCount ? `\nSeçiminizde inceleme gerektiren ${reviewCount} öğe var.` : '';
-      const modeLabel = deleteMode === 'permanent' ? 'KALICI olarak silinecek (geri alınamaz)' : "Çöp Kutusu'na taşınacak";
+      const hasNonFiles = toClean.some(it => !['filesystem', 'shortcut'].includes(it.category));
+      const modeLabel = deleteMode === 'permanent'
+        ? 'KALICI olarak silinecek (geri alınamaz)'
+        : hasNonFiles ? 'kaldırılacak (sistem kayıtları geri dönüşüm kutusuna taşınmaz)' : "Çöp Kutusu'na taşınacak";
       const regNote = hasReg ? '\nKayıt defteri öğeleri silinmeden önce zorunlu .reg yedeği alınacak.' : '';
       if (!window.confirm(`${toClean.length} kalıntı (${formatBytes(cleanBytes)}) ${modeLabel}.${regNote}${reviewNote}\n\nBu işlem veri kaybına neden olabilir. Önemli dosyalarınızı yedekleyin ve emin olmadığınız öğeleri seçmeyin.\n\nDevam etmek istiyor musunuz?`)) {
         return;
       }
       cleaning = true;
+      watchProgress(report.scanId);
       render();
       try {
         const res = await api.cleanProgramLeftovers({
@@ -609,9 +636,10 @@ export function openLeftoversModal(program, options = {}) {
           deleteMode,
         });
         if (isClosed) return;
+        stopProgress();
         notifyDataMutated();
         const failedItems = res.failedItems || [];
-        const fullSuccess = failedItems.length === 0 && !res.registryBackupAborted;
+        const fullSuccess = !report.issues?.length && failedItems.length === 0 && !res.registryBackupAborted;
         const rebootCount = (res.scheduledForReboot || []).length;
         const msg = res.registryBackupAborted
           ? `${res.deletedCount} silindi • Yedek alınamadığı için kayıt defteri silmeleri iptal edildi`
@@ -636,6 +664,7 @@ export function openLeftoversModal(program, options = {}) {
         }
       } catch (err) {
         if (!isClosed) {
+          stopProgress();
           showToast(err.message || 'Temizlik başarısız.', 'error');
           cleaning = false;
           render();
@@ -646,6 +675,8 @@ export function openLeftoversModal(program, options = {}) {
 
   const runScan = async () => {
     const mySeq = ++scanSeq;
+    const jobId = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+    watchProgress(jobId);
     verificationReport = null;
     report = null;
     loading = true;
@@ -654,6 +685,7 @@ export function openLeftoversModal(program, options = {}) {
     render();
     try {
       const res = await api.scanProgramLeftovers({
+        jobId,
         programName: program.name || '',
         publisher: program.publisher || '',
         installLocation: program.installLocation || '',
@@ -670,7 +702,7 @@ export function openLeftoversModal(program, options = {}) {
       report = res;
       for (const it of res.items || []) {
         itemSizeById.set(it.id, Number(it.sizeBytes) || 0);
-        if (autoSelectSafe && it.selectedByDefault) {
+        if (autoSelectSafe && canBulkSelect(it)) {
           selectedIds.add(it.id);
         }
       }
@@ -679,6 +711,7 @@ export function openLeftoversModal(program, options = {}) {
       showToast(err.message || 'Tarama başarısız.', 'error');
     } finally {
       if (!isClosed && mySeq === scanSeq) {
+        stopProgress();
         loading = false;
         render();
       }

@@ -1406,9 +1406,15 @@ pub fn compute_program_sizes_batch(items: &[ProgramSizeRequest]) -> HashMap<Stri
 /// Enumerates installed Win32 desktop programs natively via `winreg` + `rayon`
 /// across HKLM/HKCU (64-bit + 32-bit WOW6432Node) Uninstall keys without spawning PowerShell.
 pub async fn list_desktop_programs() -> Vec<InstalledProgram> {
+    desktop_inventory(false).await.unwrap_or_default()
+}
+
+/// The display list collapses identically named registrations. Ownership checks
+/// need every registration, including system components and parallel versions.
+pub(crate) async fn desktop_inventory(strict: bool) -> Option<Vec<InstalledProgram>> {
     #[cfg(windows)]
     {
-        tokio::task::spawn_blocking(|| {
+        tokio::task::spawn_blocking(move || {
             use winreg::enums::{
                 HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
             };
@@ -1441,6 +1447,7 @@ pub async fn list_desktop_programs() -> Vec<InstalledProgram> {
                 ),
             ];
 
+            let incomplete = AtomicBool::new(false);
             let per_view: Vec<Vec<InstalledProgram>> = views
                 .par_iter()
                 .map(|&(is_hklm, sub, display_prefix, flags, arch, view_name)| {
@@ -1449,21 +1456,34 @@ pub async fn list_desktop_programs() -> Vec<InstalledProgram> {
                     } else {
                         HKEY_CURRENT_USER
                     });
-                    let Ok(parent) = root.open_subkey_with_flags(sub, flags) else {
+                    let Ok(parent) = root.open_subkey_with_flags(sub, flags).inspect_err(|e| {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            incomplete.store(true, Ordering::Relaxed);
+                        }
+                    }) else {
                         return Vec::new();
                     };
                     let mut list = Vec::new();
-                    for child_name in parent.enum_keys().flatten() {
+                    for child_name in parent
+                        .enum_keys()
+                        .inspect(|r| {
+                            if r.is_err() {
+                                incomplete.store(true, Ordering::Relaxed);
+                            }
+                        })
+                        .flatten()
+                    {
                         let Ok(sk) = parent.open_subkey_with_flags(&child_name, flags) else {
+                            incomplete.store(true, Ordering::Relaxed);
                             continue;
                         };
                         let sys_comp: u32 = sk.get_value("SystemComponent").unwrap_or(0);
-                        if sys_comp == 1 {
+                        if !strict && sys_comp == 1 {
                             continue;
                         }
                         let raw_name: String = sk.get_value("DisplayName").unwrap_or_default();
                         let name = raw_name.trim().to_string();
-                        if name.is_empty() {
+                        if !strict && name.is_empty() {
                             continue;
                         }
                         let size_kb: u64 = sk
@@ -1562,6 +1582,9 @@ pub async fn list_desktop_programs() -> Vec<InstalledProgram> {
                 })
                 .collect();
 
+            if strict && incomplete.load(Ordering::Relaxed) {
+                return None;
+            }
             let mut out = Vec::new();
             let mut seen = HashSet::new();
             for batch in per_view {
@@ -1571,20 +1594,22 @@ pub async fn list_desktop_programs() -> Vec<InstalledProgram> {
                         prog.version.to_lowercase(),
                         prog.arch.to_lowercase(),
                     );
-                    if seen.insert(key) {
+                    if strict || seen.insert(key) {
                         out.push(prog);
                     }
                 }
             }
             out.sort_by_key(|a| a.name.to_lowercase());
-            out
+            Some(out)
         })
         .await
-        .unwrap_or_default()
+        .ok()
+        .flatten()
     }
     #[cfg(not(windows))]
     {
-        Vec::new()
+        let _ = strict;
+        None
     }
 }
 
@@ -2433,6 +2458,12 @@ pub async fn remove_browser_extension(
     #[cfg(not(windows))]
     let _ = close_browser;
 
+    let extension = list_browser_extensions().await.into_iter().find(|item| {
+        item.path.eq_ignore_ascii_case(ext_path)
+            && item.browser == browser
+            && item.name == name
+            && !item.managed_by_policy
+    });
     let size_bytes = if path.is_dir() {
         dir_size_bounded(&path, 500)
     } else {
@@ -2440,6 +2471,9 @@ pub async fn remove_browser_extension(
     };
     if path.exists() {
         move_to_recycle_bin(&path).await?;
+    }
+    if let Some(item) = extension {
+        crate::leftovers::identity::remember_extension(item);
     }
     // Best-effort cleanup of Preferences / extensions.json metadata when browser is closed.
     if is_browser_running(browser).is_none() && !ext_id_check.is_empty() {
@@ -3925,6 +3959,7 @@ pub async fn uninstall_program_cancellable(
 
 /// Derives a safe UWP `PackageFamilyName` (`<Name>_<PublisherId>`) from a `PackageFullName`.
 #[cfg(windows)]
+#[allow(dead_code)]
 fn derive_uwp_package_family_name(package_full_name: &str) -> Option<String> {
     let parts: Vec<&str> = package_full_name.trim().split('_').collect();
     if parts.len() < 5 {
@@ -3946,6 +3981,44 @@ fn derive_uwp_package_family_name(package_full_name: &str) -> Option<String> {
     Some(format!("{name}_{pub_id}"))
 }
 
+/// Verifies that a force-uninstall target has a captured local identity and uniquely
+/// matches the freshly re-read live inventory (same id, name, registry_view, registry_path).
+pub(crate) fn verify_force_uninstall_target(
+    identity: Option<&crate::leftovers::identity::Identity>,
+    live_inventory: Option<&[InstalledProgram]>,
+) -> Option<InstalledProgram> {
+    let id = identity?;
+    if id.program.kind == "uwp"
+        || id.program.id.trim().is_empty()
+        || id.program.registry_view.trim().is_empty()
+        || id.program.registry_path.trim().is_empty()
+    {
+        return None;
+    }
+    let owner = id.snapshot.owner.as_ref()?;
+    owner.registration.as_ref()?;
+    let list = live_inventory?;
+    let mut matches = list
+        .iter()
+        .filter(|entry| entry.id.eq_ignore_ascii_case(&id.program.id));
+    let actual = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    if actual.name != id.program.name
+        || actual.kind != id.program.kind
+        || !actual
+            .registry_view
+            .eq_ignore_ascii_case(&id.program.registry_view)
+        || !actual
+            .registry_path
+            .eq_ignore_ascii_case(&id.program.registry_path)
+    {
+        return None;
+    }
+    Some(actual.clone())
+}
+
 /// Full-featured uninstall entrypoint allowing callers to honor `check_running_processes`.
 pub async fn uninstall_program_cancellable_opts(
     program: &InstalledProgram,
@@ -3953,6 +4026,35 @@ pub async fn uninstall_program_cancellable_opts(
     close_running: bool,
     check_running: bool,
     cancel_flag: Option<Arc<AtomicBool>>,
+) -> UninstallOutcome {
+    let identity = crate::leftovers::identity::capture(program).await;
+    let result = uninstall_with_identity(
+        program,
+        mode,
+        close_running,
+        check_running,
+        cancel_flag.clone(),
+        identity.as_ref(),
+    )
+    .await;
+    if result.success
+        && !result.requires_reboot
+        && !cancel_flag.is_some_and(|c| c.load(Ordering::Acquire))
+    {
+        if let Some(identity) = identity {
+            crate::leftovers::identity::publish(identity);
+        }
+    }
+    result
+}
+
+async fn uninstall_with_identity(
+    program: &InstalledProgram,
+    mode: &str,
+    close_running: bool,
+    check_running: bool,
+    cancel_flag: Option<Arc<AtomicBool>>,
+    identity: Option<&crate::leftovers::identity::Identity>,
 ) -> UninstallOutcome {
     let _op_guard = crate::CriticalOpGuard::enter();
     let start = std::time::Instant::now();
@@ -4022,11 +4124,8 @@ pub async fn uninstall_program_cancellable_opts(
                 let pids: Vec<u32> = running.iter().map(|p| p.pid).collect();
                 let stopped = stop_processes_gracefully(&pids).await;
                 let services = if program.kind != "uwp" {
-                    stop_and_optionally_delete_app_services(
-                        &program.install_location,
-                        mode == "force",
-                    )
-                    .await
+                    // SPEC §2.9: never delete services as a side effect of force uninstall.
+                    stop_and_optionally_delete_app_services(&program.install_location, false).await
                 } else {
                     Vec::new()
                 };
@@ -4113,37 +4212,10 @@ pub async fn uninstall_program_cancellable_opts(
                                 let _ = tokio::time::timeout(std::time::Duration::from_secs(15), pcmd.status()).await;
                             }
                         }
-                        // For force mode on removable UWP apps, safely clean leftover Packages\<PFN> data.
-                        if mode == "force" {
-                            if let (Ok(local_app), Some(pfn)) = (
-                                std::env::var("LOCALAPPDATA"),
-                                derive_uwp_package_family_name(&program.id),
-                            ) {
-                                let pkg_dir = PathBuf::from(local_app).join("Packages").join(&pfn);
-                                if let Ok((clean_real, meta)) =
-                                    crate::security::validate_and_canonicalize_destructive_path(
-                                        &pkg_dir,
-                                        crate::security::DestructivePathCheck {
-                                            target_name: &program.name,
-                                            target_id: &program.id,
-                                            expect_dir: Some(true),
-                                            allow_prefetch_file: false,
-                                            allow_extension_id: None,
-                                        },
-                                    )
-                                    .await
-                                {
-                                    if meta.is_dir() {
-                                        bytes_freed = bytes_freed.max(dir_size_bounded(&clean_real, 2_000));
-                                        if move_to_recycle_bin(&clean_real).await.is_ok() {
-                                            leftovers_removed += 1;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        message = if leftovers_removed > 0 {
-                            "Windows uygulaması ve paket artıkları kaldırıldı.".into()
+                        // SPEC §2.9: Force uninstall no longer bulk-cleans UWP Packages\<PFN> data.
+                        // Those data directories are routed to the leftover scanner/policy.
+                        message = if mode == "force" {
+                            "Windows uygulaması kaldırıldı. Paket verileri güvenlik nedeniyle otomatik silinmedi; kalıntı taramasından inceleyebilirsiniz.".into()
                         } else {
                             "Windows uygulaması kaldırıldı.".into()
                         };
@@ -4194,72 +4266,59 @@ pub async fn uninstall_program_cancellable_opts(
                 }
             }
         } else if mode == "force" {
-            let mut removed_fs = false;
-            if !program.install_location.trim().is_empty() {
-                let raw_loc = PathBuf::from(program.install_location.trim());
-                match crate::security::validate_and_canonicalize_destructive_path(
-                    &raw_loc,
-                    crate::security::DestructivePathCheck {
-                        target_name: &program.name,
-                        target_id: &program.id,
-                        expect_dir: None,
-                        allow_prefetch_file: false,
-                        allow_extension_id: None,
-                    },
-                )
-                .await
-                {
-                    Ok((clean_real, meta)) => {
-                        if meta.is_dir() {
-                            let _ = stop_and_optionally_delete_app_services(
-                                &clean_real.to_string_lossy(),
-                                true,
-                            )
-                            .await;
-                            bytes_freed = bytes_freed.max(dir_size_bounded(&clean_real, 2_000));
-                        } else {
-                            bytes_freed = bytes_freed.max(meta.len());
-                        }
-                        if move_to_recycle_bin(&clean_real).await.is_ok() {
-                            leftovers_removed += 1;
-                            removed_fs = true;
-                        }
-                    }
-                    Err(e) => {
-                        crate::windows_system::log_local_error(
-                            "uninstaller",
-                            &format!(
-                                "Skipped force removal for protected/invalid path | program='{}' | loc='{}' | err={e}",
-                                program.name,
-                                raw_loc.to_string_lossy()
-                            ),
-                        );
-                    }
-                }
-            }
+            // REVIEW #2 / SPEC §2.9: Require a verified local identity AND re-resolve the
+            // live registry record immediately before deleting. Reject missing identity,
+            // view mismatch, or modified/duplicated records.
+            let live_inventory = desktop_inventory(true).await;
+            let Some(verified) =
+                verify_force_uninstall_target(identity, live_inventory.as_deref())
+            else {
+                error_kind = "unverified_identity".into();
+                message = "Kayıt kimliği doğrulanamadı veya yerel envanterde değişti; zorla kaldırma reddedildi.".into();
+                let duration_ms = start.elapsed().as_millis() as u64;
+                let _ = append_uninstall_history(UninstallHistoryEntry {
+                    id: random_id("uninst"),
+                    program_name: program.name.clone(),
+                    publisher: program.publisher.clone(),
+                    version: program.version.clone(),
+                    mode: mode.to_string(),
+                    bytes_freed: 0,
+                    leftovers_removed: 0,
+                    timestamp: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    duration_ms,
+                    success: false,
+                })
+                .await;
+                return UninstallOutcome {
+                    program_name: program.name.clone(),
+                    success: false,
+                    bytes_freed: 0,
+                    leftovers_removed: 0,
+                    message,
+                    requires_reboot: false,
+                    exit_code: None,
+                    browser_running: false,
+                    error_kind,
+                    active_processes,
+                };
+            };
             let reg_removed = remove_uninstall_registry_key(
-                &program.id,
-                &program.registry_view,
-                &program.registry_path,
+                &verified.id,
+                &verified.registry_view,
+                &verified.registry_path,
             )
             .await;
-            if reg_removed || removed_fs {
-                if reg_removed {
-                    leftovers_removed = leftovers_removed.max(1);
-                }
+            if reg_removed {
+                leftovers_removed = 1;
+                bytes_freed = 0;
                 success = true;
                 exit_code = Some(0);
-                message = if reg_removed && removed_fs {
-                    "Zorla kaldırma ve kayıt temizliği tamamlandı.".into()
-                } else if reg_removed {
-                    "Kaldırma kaydı temizlendi.".into()
-                } else {
-                    "Hedef dosya/klasör silindi (kayıt anahtarı temizlenemedi).".into()
-                };
+                message = "Yalnızca kaldırma kaydı yedeklenerek temizlendi. Kalan dosya ve servisler silinmedi; kalıntı taramasından inceleyebilirsiniz.".into();
             } else {
                 success = false;
+                bytes_freed = 0;
                 error_kind = "force_failed".into();
-                message = "Kayıt defteri anahtarı veya güvenli hedef dosya silinemedi.".into();
+                message = "Kayıt defteri anahtarı doğrulanamadı veya yedeklenemediği için silinemedi.".into();
             }
         } else if program.is_broken {
             error_kind = "ghost_entry".into();
@@ -4555,6 +4614,7 @@ pub async fn uninstall_program_cancellable_opts(
                                 requires_reboot = true;
                                 let _ = crate::leftovers::add_pending_scan(
                                     crate::leftovers::PendingLeftoverScan {
+                                        snapshot: identity.map(|i| i.for_restart()),
                                         id: String::new(),
                                         program_id: program.id.clone(),
                                         program_name: program.name.clone(),

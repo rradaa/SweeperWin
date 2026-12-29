@@ -159,6 +159,7 @@ pub(super) fn executable_preferences(
             }
             binaries.insert(exe);
             items.push(LeftoverItem {
+                decision: Decision::from_source(policy::Source::Preference),
                 id: random_id("lo_pref"),
                 category: LeftoverCategory::Registry,
                 kind: "registry_value".into(),
@@ -236,6 +237,7 @@ fn dump_item(path: &Path, detail: &str) -> Option<LeftoverItem> {
         return None;
     }
     Some(LeftoverItem {
+        decision: Default::default(),
         id: random_id("lo_dump"),
         category: LeftoverCategory::FileSystem,
         kind: "file".into(),
@@ -326,6 +328,7 @@ pub(super) fn virtual_store(local: &Path, install: &Path) -> Option<LeftoverItem
         return None;
     }
     Some(LeftoverItem {
+        decision: Default::default(),
         id: random_id("lo_virtual"),
         category: LeftoverCategory::FileSystem,
         kind: "directory".into(),

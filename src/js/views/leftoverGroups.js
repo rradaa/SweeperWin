@@ -1,3 +1,9 @@
+// Rust owns the decision. Older, incomplete or manual-only rows stay unchecked.
+export function canBulkSelect(item) {
+  return item.selectable === true && item.selectedByDefault === true
+    && item.confidence === 'certain' && !item.riskFlags?.length;
+}
+
 function isDump(item) {
   return item.category === 'filesystem' && item.kind === 'file'
     && /\.(?:dmp|mdmp|hdmp)$/i.test(item.path);
@@ -18,7 +24,7 @@ export function groupDumpRows(items) {
       group = {
         id: 'dump-group-' + key, confidence: key, category: 'filesystem',
         memberIds: [], sizeBytes: 0, reason: 'Tanılama verileri',
-        riskFlags: [],
+        riskFlags: [], selectable: false,
       };
       groups.set(key, group);
       rows.push(group);

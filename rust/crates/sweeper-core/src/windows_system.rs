@@ -303,6 +303,11 @@ struct WinByHandleFileInformation {
 /// Returns the NTFS/filesystem hard-link count for `path` without following reparse points,
 /// or `None` if the count cannot be determined.
 pub fn file_link_count(path: &Path) -> Option<u32> {
+    file_identity(path).map(|(_, _, count)| count)
+}
+
+/// Volume, object index and link count from the same non-following handle.
+pub(crate) fn file_identity(path: &Path) -> Option<(u64, u64, u32)> {
     #[cfg(windows)]
     {
         use std::ffi::c_void;
@@ -381,7 +386,11 @@ pub fn file_link_count(path: &Path) -> Option<u32> {
             CloseHandle(handle);
         }
         if ok != 0 {
-            Some(info.n_number_of_links)
+            Some((
+                u64::from(info.dw_volume_serial_number),
+                (u64::from(info.n_file_index_high) << 32) | u64::from(info.n_file_index_low),
+                info.n_number_of_links,
+            ))
         } else {
             None
         }
@@ -391,7 +400,7 @@ pub fn file_link_count(path: &Path) -> Option<u32> {
         use std::os::unix::fs::MetadataExt;
         std::fs::symlink_metadata(path)
             .ok()
-            .and_then(|m| u32::try_from(m.nlink()).ok())
+            .and_then(|m| Some((m.dev(), m.ino(), u32::try_from(m.nlink()).ok()?)))
     }
     #[cfg(all(not(windows), not(unix)))]
     {
@@ -2658,4 +2667,656 @@ pub fn harden_local_data_directory_sync() {
 /// Async wrapper around [`harden_local_data_directory_sync`].
 pub async fn harden_local_data_directory() {
     let _ = tokio::task::spawn_blocking(harden_local_data_directory_sync).await;
+}
+
+/// Returns the current process user's SID string (e.g. `S-1-5-21-...`), if available.
+pub fn current_user_sid() -> Option<String> {
+    #[cfg(windows)]
+    {
+        resolve_current_user_sid_string()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Identifies a standard Windows Known Folder for redirected-safe discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnownFolder {
+    Desktop,
+    StartMenuPrograms,
+    Startup,
+    CommonDesktop,
+    CommonStartMenuPrograms,
+    CommonStartup,
+    RoamingAppData,
+    LocalAppData,
+    LocalAppDataLow,
+    ProgramData,
+}
+
+/// Resolves a Windows Known Folder using `SHGetKnownFolderPath` + `CoTaskMemFree`.
+/// Falls back to standard environment variables only when the API returns nothing.
+pub fn known_folder_path(folder: KnownFolder) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if std::env::var_os("SWEEPER_USE_ENV_KNOWN_FOLDERS").is_none() {
+        use windows_sys::core::GUID;
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::{
+            FOLDERID_CommonPrograms, FOLDERID_CommonStartup, FOLDERID_Desktop,
+            FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_ProgramData,
+            FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, FOLDERID_Startup,
+            SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+        };
+
+        let id: &GUID = match folder {
+            KnownFolder::Desktop => &FOLDERID_Desktop,
+            KnownFolder::StartMenuPrograms => &FOLDERID_Programs,
+            KnownFolder::Startup => &FOLDERID_Startup,
+            KnownFolder::CommonDesktop => &FOLDERID_PublicDesktop,
+            KnownFolder::CommonStartMenuPrograms => &FOLDERID_CommonPrograms,
+            KnownFolder::CommonStartup => &FOLDERID_CommonStartup,
+            KnownFolder::RoamingAppData => &FOLDERID_RoamingAppData,
+            KnownFolder::LocalAppData => &FOLDERID_LocalAppData,
+            KnownFolder::LocalAppDataLow => &FOLDERID_LocalAppDataLow,
+            KnownFolder::ProgramData => &FOLDERID_ProgramData,
+        };
+
+        let mut raw_ptr: *mut u16 = std::ptr::null_mut();
+        // SAFETY: SHGetKnownFolderPath allocates a null-terminated UTF-16 string via CoTaskMemAlloc.
+        // We copy it into a Rust String and always free it with CoTaskMemFree when non-null.
+        let hr = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT as u32, std::ptr::null_mut(), &mut raw_ptr) };
+        if hr == 0 && !raw_ptr.is_null() {
+            let mut len = 0usize;
+            unsafe {
+                while *raw_ptr.add(len) != 0 && len < 32_768 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(raw_ptr, len);
+                let path_str = String::from_utf16(slice).ok();
+                CoTaskMemFree(raw_ptr.cast());
+                if let Some(s) = path_str {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        return Some(PathBuf::from(trimmed));
+                    }
+                }
+            }
+        } else if !raw_ptr.is_null() {
+            unsafe {
+                CoTaskMemFree(raw_ptr.cast());
+            }
+        }
+    }
+
+    // Safe environment-based fallback (also used by isolated unit tests when env vars are redirected).
+    match folder {
+        KnownFolder::Desktop => std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop")),
+        KnownFolder::StartMenuPrograms => std::env::var_os("APPDATA")
+            .map(|a| PathBuf::from(a).join("Microsoft").join("Windows").join("Start Menu").join("Programs")),
+        KnownFolder::Startup => std::env::var_os("APPDATA").map(|a| {
+            PathBuf::from(a)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Startup")
+        }),
+        KnownFolder::CommonDesktop => std::env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop")),
+        KnownFolder::CommonStartMenuPrograms => std::env::var_os("PROGRAMDATA")
+            .map(|d| PathBuf::from(d).join("Microsoft").join("Windows").join("Start Menu").join("Programs")),
+        KnownFolder::CommonStartup => std::env::var_os("PROGRAMDATA").map(|d| {
+            PathBuf::from(d)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Startup")
+        }),
+        KnownFolder::RoamingAppData => std::env::var_os("APPDATA").map(PathBuf::from),
+        KnownFolder::LocalAppData => std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        KnownFolder::LocalAppDataLow => std::env::var_os("LOCALAPPDATA")
+            .and_then(|l| PathBuf::from(l).parent().map(|p| p.join("LocalLow"))),
+        KnownFolder::ProgramData => std::env::var_os("PROGRAMDATA").map(PathBuf::from),
+    }
+}
+
+/// Verified final path and object identity read from a single non-following Win32 handle.
+#[derive(Debug, Clone)]
+pub struct VerifiedHandleInfo {
+    pub final_path: PathBuf,
+    pub volume: u64,
+    pub index: u64,
+    pub links: u32,
+    pub is_dir: bool,
+    pub attributes: u32,
+}
+
+/// Opens `path` without following reparse points and returns its final path and NTFS object identity.
+pub fn final_path_and_identity(path: &Path) -> Option<VerifiedHandleInfo> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, VOLUME_NAME_DOS,
+        };
+
+        let clean = crate::security::strip_windows_verbatim_prefix(path);
+        let open_path = if clean.as_os_str().len() >= 240 && clean.is_absolute() {
+            to_windows_verbatim_path(&clean)
+        } else {
+            clean
+        };
+        let mut wide: Vec<u16> = open_path.as_os_str().encode_wide().collect();
+        wide.push(0);
+
+        // SAFETY: `wide` is null-terminated and lives across CreateFileW.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let info_ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+        let mut path_buf = vec![0u16; 1024];
+        let mut len = unsafe {
+            GetFinalPathNameByHandleW(handle, path_buf.as_mut_ptr(), path_buf.len() as u32, VOLUME_NAME_DOS)
+        };
+        if len as usize >= path_buf.len() && len > 0 && len < 32_768 {
+            path_buf.resize(len as usize + 1, 0);
+            len = unsafe {
+                GetFinalPathNameByHandleW(
+                    handle,
+                    path_buf.as_mut_ptr(),
+                    path_buf.len() as u32,
+                    VOLUME_NAME_DOS,
+                )
+            };
+        }
+        unsafe {
+            CloseHandle(handle);
+        }
+
+        if info_ok == 0 || len == 0 || (len as usize) >= path_buf.len() {
+            return None;
+        }
+        let raw_final = String::from_utf16(&path_buf[..len as usize]).ok()?;
+        let final_path = crate::security::strip_windows_verbatim_prefix(Path::new(&raw_final));
+        Some(VerifiedHandleInfo {
+            final_path,
+            volume: u64::from(info.dwVolumeSerialNumber),
+            index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            links: info.nNumberOfLinks,
+            is_dir: (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
+            attributes: info.dwFileAttributes,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Opens `path` without following reparse points using a read-only share mode
+/// (`FILE_SHARE_READ`, no write sharing), reads its final path, NTFS object identity,
+/// and SHA-256 content digest from that same handle (bounded at 4 MiB).
+pub fn read_verified_file_digest(path: &Path) -> Option<(VerifiedHandleInfo, [u8; 32])> {
+    #[cfg(windows)]
+    {
+        use sha2::{Digest, Sha256};
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, ReadFile,
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, OPEN_EXISTING, VOLUME_NAME_DOS,
+        };
+
+        const MAX_DIGEST_BYTES: u64 = 4 * 1024 * 1024;
+        let clean = crate::security::strip_windows_verbatim_prefix(path);
+        let open_path = if clean.as_os_str().len() >= 240 && clean.is_absolute() {
+            to_windows_verbatim_path(&clean)
+        } else {
+            clean
+        };
+        let mut wide: Vec<u16> = open_path.as_os_str().encode_wide().collect();
+        wide.push(0);
+
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ, // deny concurrent writes and deletes
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+
+        let result = (|| -> Option<(VerifiedHandleInfo, [u8; 32])> {
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+                return None;
+            }
+            if is_windows_reparse_or_offline(info.dwFileAttributes)
+                || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+                || info.nNumberOfLinks != 1
+            {
+                return None;
+            }
+            let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+            if size > MAX_DIGEST_BYTES {
+                return None;
+            }
+            let mut path_buf = vec![0u16; 1024];
+            let mut len = unsafe {
+                GetFinalPathNameByHandleW(
+                    handle,
+                    path_buf.as_mut_ptr(),
+                    path_buf.len() as u32,
+                    VOLUME_NAME_DOS,
+                )
+            };
+            if len as usize >= path_buf.len() && len > 0 && len < 32_768 {
+                path_buf.resize(len as usize + 1, 0);
+                len = unsafe {
+                    GetFinalPathNameByHandleW(
+                        handle,
+                        path_buf.as_mut_ptr(),
+                        path_buf.len() as u32,
+                        VOLUME_NAME_DOS,
+                    )
+                };
+            }
+            if len == 0 || (len as usize) >= path_buf.len() {
+                return None;
+            }
+            let raw_final = String::from_utf16(&path_buf[..len as usize]).ok()?;
+            let final_path = crate::security::strip_windows_verbatim_prefix(Path::new(&raw_final));
+
+            let mut hasher = Sha256::new();
+            let mut chunk = [0u8; 16 * 1024];
+            let mut total_read = 0u64;
+            loop {
+                let mut read_bytes = 0u32;
+                let ok = unsafe {
+                    ReadFile(
+                        handle,
+                        chunk.as_mut_ptr(),
+                        chunk.len() as u32,
+                        &mut read_bytes,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok == 0 {
+                    return None;
+                }
+                if read_bytes == 0 {
+                    break;
+                }
+                total_read = total_read.saturating_add(u64::from(read_bytes));
+                if total_read > MAX_DIGEST_BYTES {
+                    return None;
+                }
+                hasher.update(&chunk[..read_bytes as usize]);
+            }
+
+            Some((
+                VerifiedHandleInfo {
+                    final_path,
+                    volume: u64::from(info.dwVolumeSerialNumber),
+                    index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+                    links: info.nNumberOfLinks,
+                    is_dir: false,
+                    attributes: info.dwFileAttributes,
+                },
+                hasher.finalize().into(),
+            ))
+        })();
+
+        unsafe {
+            CloseHandle(handle);
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Deletes a single verified file or empty directory via an open non-following Win32 handle
+/// (`SetFileInformationByHandle` with `FileDispositionInfo`) with `FILE_SHARE_READ` only
+/// (denying concurrent writes and deletes). Verifies final path, NTFS identity, link count,
+/// reparse/offline flags, and for files the full SHA-256 content digest from that SAME handle.
+pub fn delete_verified_handle(
+    path: &Path,
+    expected_volume: u64,
+    expected_index: u64,
+    expect_dir: bool,
+    expected_content_digest: Option<[u8; 32]>,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use sha2::{Digest, Sha256};
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FileDispositionInfo, GetFileInformationByHandle,
+            GetFinalPathNameByHandleW, ReadFile, SetFileInformationByHandle,
+            BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_DISPOSITION_INFO,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_READ_DATA, FILE_SHARE_READ, OPEN_EXISTING, VOLUME_NAME_DOS,
+        };
+
+        const MAX_DIGEST_BYTES: u64 = 4 * 1024 * 1024;
+        if has_reparse_ancestor_or_file(path) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Reparse or offline target refused",
+            ));
+        }
+
+        let clean = crate::security::strip_windows_verbatim_prefix(path);
+        let open_path = if clean.as_os_str().len() >= 240 && clean.is_absolute() {
+            to_windows_verbatim_path(&clean)
+        } else {
+            clean.clone()
+        };
+        let mut wide: Vec<u16> = open_path.as_os_str().encode_wide().collect();
+        wide.push(0);
+
+        let desired_access = if expect_dir {
+            DELETE | FILE_READ_ATTRIBUTES
+        } else {
+            DELETE | FILE_READ_ATTRIBUTES | FILE_READ_DATA
+        };
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                desired_access,
+                FILE_SHARE_READ, // deny concurrent writes and deletes
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let result = (|| -> std::io::Result<()> {
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+
+            let vol = u64::from(info.dwVolumeSerialNumber);
+            let idx = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+            let is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            let links = info.nNumberOfLinks;
+            if vol != expected_volume
+                || idx != expected_index
+                || is_dir != expect_dir
+                || is_windows_reparse_or_offline(info.dwFileAttributes)
+                || (!is_dir && links != 1)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "File identity or attributes changed before delete",
+                ));
+            }
+
+            // Verify final path from the same locked handle.
+            let mut path_buf = vec![0u16; 1024];
+            let mut len = unsafe {
+                GetFinalPathNameByHandleW(
+                    handle,
+                    path_buf.as_mut_ptr(),
+                    path_buf.len() as u32,
+                    VOLUME_NAME_DOS,
+                )
+            };
+            if len as usize >= path_buf.len() && len > 0 && len < 32_768 {
+                path_buf.resize(len as usize + 1, 0);
+                len = unsafe {
+                    GetFinalPathNameByHandleW(
+                        handle,
+                        path_buf.as_mut_ptr(),
+                        path_buf.len() as u32,
+                        VOLUME_NAME_DOS,
+                    )
+                };
+            }
+            if len == 0 || (len as usize) >= path_buf.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Could not resolve final path from handle",
+                ));
+            }
+            let raw_final = String::from_utf16(&path_buf[..len as usize]).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "Non-UTF-16 final path")
+            })?;
+            let final_path = crate::security::strip_windows_verbatim_prefix(Path::new(&raw_final));
+            let expected_norm = crate::security::normalize_lexical(&clean)
+                .to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_ascii_lowercase();
+            let final_norm = crate::security::normalize_lexical(&final_path)
+                .to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_ascii_lowercase();
+            if expected_norm != final_norm {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Final path changed before delete",
+                ));
+            }
+
+            // For files, verify full content SHA-256 directly from this locked handle.
+            if !is_dir {
+                let want = expected_content_digest.ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Expected content digest required for verified file delete",
+                    )
+                })?;
+                let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+                if size > MAX_DIGEST_BYTES {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "File exceeds verified digest size limit",
+                    ));
+                }
+                let mut hasher = Sha256::new();
+                let mut chunk = [0u8; 16 * 1024];
+                let mut total_read = 0u64;
+                loop {
+                    let mut read_bytes = 0u32;
+                    let ok = unsafe {
+                        ReadFile(
+                            handle,
+                            chunk.as_mut_ptr(),
+                            chunk.len() as u32,
+                            &mut read_bytes,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    if ok == 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if read_bytes == 0 {
+                        break;
+                    }
+                    total_read = total_read.saturating_add(u64::from(read_bytes));
+                    if total_read > MAX_DIGEST_BYTES {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "File exceeds verified digest size limit",
+                        ));
+                    }
+                    hasher.update(&chunk[..read_bytes as usize]);
+                }
+                let actual: [u8; 32] = hasher.finalize().into();
+                if actual != want {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "File content changed before delete",
+                    ));
+                }
+            }
+
+            // SetFileInformationByHandle(FileDispositionInfo) atomically refuses non-empty dirs.
+            let disp = FILE_DISPOSITION_INFO { DeleteFile: true };
+            if unsafe {
+                SetFileInformationByHandle(
+                    handle,
+                    FileDispositionInfo,
+                    (&disp as *const FILE_DISPOSITION_INFO).cast(),
+                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+                )
+            } == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })();
+
+        unsafe {
+            CloseHandle(handle);
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            path,
+            expected_volume,
+            expected_index,
+            expect_dir,
+            expected_content_digest,
+        );
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Verified handle deletion is only supported on Windows",
+        ))
+    }
+}
+
+/// Live Windows service state queried from the Service Control Manager (SCM).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceLiveState {
+    pub is_stopped: bool,
+    pub current_state: u32,
+    pub dependent_count: usize,
+}
+
+/// Queries a service's live running state and dependent services directly via SCM APIs.
+pub fn query_service_live_state(service_name: &str) -> Option<ServiceLiveState> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Services::{
+            CloseServiceHandle, EnumDependentServicesW, OpenSCManagerW, OpenServiceW,
+            QueryServiceStatusEx, SC_ENUM_PROCESS_INFO, SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS,
+            SERVICE_STATE_ALL, SERVICE_STATUS_PROCESS, SERVICE_STOPPED,
+        };
+
+        if service_name.is_empty()
+            || !service_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        {
+            return None;
+        }
+        let mut wide: Vec<u16> = std::ffi::OsStr::new(service_name).encode_wide().collect();
+        wide.push(0);
+
+        let scm = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT) };
+        if scm.is_null() {
+            return None;
+        }
+        let svc = unsafe { OpenServiceW(scm, wide.as_ptr(), SERVICE_QUERY_STATUS) };
+        if svc.is_null() {
+            unsafe {
+                CloseServiceHandle(scm);
+            }
+            return None;
+        }
+
+        let mut ssp: SERVICE_STATUS_PROCESS = unsafe { std::mem::zeroed() };
+        let mut bytes_needed = 0u32;
+        let ok = unsafe {
+            QueryServiceStatusEx(
+                svc,
+                SC_ENUM_PROCESS_INFO,
+                (&mut ssp as *mut SERVICE_STATUS_PROCESS).cast(),
+                std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32,
+                &mut bytes_needed,
+            )
+        };
+        let mut dep_needed = 0u32;
+        let mut dep_count = 0u32;
+        let dep_ok = unsafe {
+            EnumDependentServicesW(
+                svc,
+                SERVICE_STATE_ALL,
+                std::ptr::null_mut(),
+                0,
+                &mut dep_needed,
+                &mut dep_count,
+            )
+        };
+        // If dep_ok == 0 and dep_needed > 0, there are dependent services (ERROR_MORE_DATA).
+        let dependent_count = if dep_ok != 0 {
+            dep_count as usize
+        } else if dep_needed > 0 {
+            dep_count.max(1) as usize
+        } else {
+            0
+        };
+
+        unsafe {
+            CloseServiceHandle(svc);
+            CloseServiceHandle(scm);
+        }
+
+        if ok == 0 {
+            return None;
+        }
+        Some(ServiceLiveState {
+            is_stopped: ssp.dwCurrentState == SERVICE_STOPPED,
+            current_state: ssp.dwCurrentState,
+            dependent_count,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = service_name;
+        None
+    }
 }

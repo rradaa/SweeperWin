@@ -78,6 +78,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  leftoverJob: (jobId, cancel = false) =>
+    requestJson(cancel ? '/api/programs/leftovers/cancel' : '/api/programs/leftovers/status', {
+      method: 'POST',
+      body: JSON.stringify({ jobId }),
+    }),
   scanProgramLeftovers: (payload) =>
     requestJson('/api/programs/leftovers/scan', {
       method: 'POST',

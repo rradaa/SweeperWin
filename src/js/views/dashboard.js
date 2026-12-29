@@ -1,4 +1,3 @@
-import { reviewCleanup } from './cleanupPreview.js';
 import { api } from '../api.js';
 import { icons } from '../icons.js';
 import { escapeHtml, formatBytes, notifyDataMutated, showToast, state } from '../state.js';
@@ -187,7 +186,7 @@ function updateDashboardInPlace(container) {
     cleanBtn.classList.toggle('opacity-50', cleanDisabled);
   }
   if (cleanLbl) {
-    cleanLbl.textContent = isCleaning ? 'Temizleniyor...' : `Dosyaları incele • ${formatBytes(m.selectedBytes)}`;
+    cleanLbl.textContent = isCleaning ? 'Temizleniyor...' : `Şimdi Temizle • ${formatBytes(m.selectedBytes)}`;
   }
 
   const rescanBtn = root.querySelector('#btn-rescan');
@@ -396,7 +395,7 @@ export function renderDashboard(container) {
         <div class="relative z-10 flex items-center gap-md flex-wrap justify-center">
           <button id="btn-clean-now" type="button" ${!m.hasScan || m.selectedBytes === 0 || isCleaning || isScanning ? 'disabled' : ''} class="inline-flex items-center gap-sm px-xl py-md rounded-full bg-light-primary-container text-light-on-primary-container dark:bg-dark-primary dark:text-dark-on-primary hover:opacity-90 transition-opacity duration-state-change ${!m.hasScan || m.selectedBytes === 0 || isCleaning || isScanning ? 'opacity-50' : ''}">
             ${icons.sparkle('w-4 h-4')}
-            <span id="btn-clean-now-label" class="font-label text-label-lg">${isCleaning ? 'Temizleniyor...' : `Dosyaları incele • ${formatBytes(m.selectedBytes)}`}</span>
+            <span id="btn-clean-now-label" class="font-label text-label-lg">${isCleaning ? 'Temizleniyor...' : `Şimdi Temizle • ${formatBytes(m.selectedBytes)}`}</span>
           </button>
 
           <button id="btn-rescan" type="button" ${isScanning || isCleaning ? 'disabled' : ''} class="inline-flex items-center gap-sm px-xl py-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-highest transition-colors duration-state-change">
@@ -545,21 +544,10 @@ export function renderDashboard(container) {
   container.querySelector('#btn-clean-now')?.addEventListener('click', async () => {
     const categoryIds = Array.from(state.selectedCategories);
     if (categoryIds.length === 0 || isCleaning || isScanning) return;
-    isScanning = true;
+    isCleaning = true;
     updateDashboardInPlace(container);
     try {
-      const preview = await api.previewClean(categoryIds);
-      if (state.activeView !== 'dashboard') return;
-      if (!preview.files.length) {
-        showToast('Seçili kategorilerde silinebilecek dosya bulunamadı.', 'info');
-        return;
-      }
-      const indexes = await reviewCleanup(preview.files);
-      if (!indexes.length || state.activeView !== 'dashboard') return;
-      isScanning = false;
-      isCleaning = true;
-      updateDashboardInPlace(container);
-      const res = await api.clean({ previewId: preview.scanId, indexes });
+      const res = await api.clean({ categoryIds });
       state.scanResult = res.scanResult;
       if (state.appState) {
         state.appState.reports = res.reports;
@@ -573,14 +561,13 @@ export function renderDashboard(container) {
       const detail = errors > 0 ? ` (${errors} dosya atlandı)` : '';
       showToast(
         removed > 0 || freed > 0
-          ? `${removed} dosya kalıcı olarak silindi (${formatBytes(freed)})${detail}.`
+          ? `${removed} dosya temizlendi (${formatBytes(freed)})${detail}.`
           : `Temizlik tamamlandı${detail}.`,
         errors ? 'warning' : 'success',
       );
     } catch (err) {
       showToast(err.message || 'Temizlik başarısız.', 'error');
     } finally {
-      isScanning = false;
       isCleaning = false;
       if (state.activeView === 'dashboard') updateDashboardInPlace(container);
     }
