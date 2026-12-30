@@ -158,7 +158,9 @@ fn simulate_new_providers(
 #[test]
 fn recall_dataset_evaluation() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
+    // Keep fixture commands independent of 8.3 aliases in the runner TEMP path.
+    let long_root = sweeper_core::windows_system::resolve_long_path_no_follow(temp.path()).unwrap();
+    let root = long_root.as_path();
 
     // Bind Windows Known Folders AND environment roots to the same isolated temp directory.
     std::env::set_var("SWEEPER_USE_ENV_KNOWN_FOLDERS", "1");
