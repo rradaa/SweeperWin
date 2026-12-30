@@ -4813,7 +4813,7 @@ async fn clean_verified_with_excluded(
     excluded_override: Option<Vec<String>>,
 ) -> LeftoverCleanReport {
     let excluded = match excluded_override {
-        Some(list) => list,
+        Some(list) => deep::normalize_exclusions(&list),
         None => {
             let settings = crate::settings::load_settings().await;
             deep::excluded_paths(&settings)

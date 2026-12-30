@@ -347,8 +347,12 @@ pub(super) fn virtual_store(local: &Path, install: &Path) -> Option<LeftoverItem
 }
 
 pub(super) fn excluded_paths(settings: &crate::settings::AppSettings) -> Vec<String> {
+    normalize_exclusions(&settings.excluded_paths)
+}
+
+pub(super) fn normalize_exclusions(paths: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for s in &settings.excluded_paths {
+    for s in paths {
         let trimmed = s.trim();
         if trimmed.is_empty() {
             continue;

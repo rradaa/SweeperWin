@@ -1343,9 +1343,11 @@ mod tests {
         assert!(!long_dir.exists() && !short_dir.exists() && sibling.exists());
 
         // Verified file via short path: post-scan modification & same-path replacement are preserved.
-        let missing_root = tmp.path().join("SweeperMissingUninstalled");
+        // Expand the existing parent before constructing a nonexistent shortcut target.
+        let temp_root = crate::windows_system::resolve_long_path_no_follow(tmp.path())?;
+        let missing_root = temp_root.join("SweeperMissingUninstalled");
         let missing_exe = missing_root.join("worker.exe");
-        let lnk_long = tmp.path().join("SweeperVerifyShortcutLong.lnk");
+        let lnk_long = temp_root.join("SweeperVerifyShortcutLong.lnk");
         let lnk_bytes = build_plain_lnk_bytes(&missing_exe.to_string_lossy());
         fs::write(&lnk_long, &lnk_bytes)?;
         let Some(lnk_short) = make_short_path(&lnk_long) else {
