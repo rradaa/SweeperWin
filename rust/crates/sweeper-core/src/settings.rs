@@ -237,7 +237,11 @@ pub fn backup_corrupt_file_sync(path: &std::path::Path) {
         return;
     };
     let mut buf = Vec::new();
-    if src_file.take(16 * 1024 * 1024).read_to_end(&mut buf).is_err() {
+    if src_file
+        .take(16 * 1024 * 1024)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
         return;
     }
 
@@ -253,7 +257,9 @@ pub fn backup_corrupt_file_sync(path: &std::path::Path) {
         return;
     };
 
-    if bak_file.write_all(&buf).is_err() || bak_file.flush().is_err() || bak_file.sync_all().is_err()
+    if bak_file.write_all(&buf).is_err()
+        || bak_file.flush().is_err()
+        || bak_file.sync_all().is_err()
     {
         drop(bak_file);
         let _ = std::fs::remove_file(&bak_path);
@@ -308,16 +314,20 @@ fn save_settings_locked(settings: AppSettings) -> Result<AppSettings> {
         use std::os::windows::ffi::OsStrExt;
         #[link(name = "kernel32")]
         extern "system" {
-            fn MoveFileExW(
-                lp_existing: *const u16,
-                lp_new: *const u16,
-                dw_flags: u32,
-            ) -> i32;
+            fn MoveFileExW(lp_existing: *const u16, lp_new: *const u16, dw_flags: u32) -> i32;
         }
         const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
         const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-        let src_w: Vec<u16> = tmp.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        let dst_w: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let src_w: Vec<u16> = tmp
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_w: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
         unsafe {
             MoveFileExW(
                 src_w.as_ptr(),

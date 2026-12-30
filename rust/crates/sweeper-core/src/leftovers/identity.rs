@@ -896,7 +896,9 @@ impl Identity {
             None => Snapshot {
                 version: 2,
                 sealed: String::new(),
-                seal_warning: Some("Bekleyen kimlik mühürlenemedi; yalnızca ipucu olarak saklandı.".into()),
+                seal_warning: Some(
+                    "Bekleyen kimlik mühürlenemedi; yalnızca ipucu olarak saklandı.".into(),
+                ),
                 ..Default::default()
             },
         }
@@ -904,7 +906,12 @@ impl Identity {
 }
 
 pub(super) fn resume(req: &LeftoverScanRequest, s: &Snapshot) -> Option<Identity> {
-    resume_at(req, s, Utc::now().timestamp(), crate::windows_system::current_user_sid().as_deref())
+    resume_at(
+        req,
+        s,
+        Utc::now().timestamp(),
+        crate::windows_system::current_user_sid().as_deref(),
+    )
 }
 
 pub(super) fn resume_at(

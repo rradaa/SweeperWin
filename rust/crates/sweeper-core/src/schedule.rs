@@ -72,8 +72,14 @@ fn compare_prerelease(a_pre: &str, b_pre: &str) -> Ordering {
             (None, None) => return Ordering::Equal,
             (Some(a), Some(b)) if a == b => continue,
             (Some(a), Some(b)) => {
-                let a_num = a.parse::<u64>().ok().filter(|_| a.bytes().all(|c| c.is_ascii_digit()));
-                let b_num = b.parse::<u64>().ok().filter(|_| b.bytes().all(|c| c.is_ascii_digit()));
+                let a_num = a
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|_| a.bytes().all(|c| c.is_ascii_digit()));
+                let b_num = b
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|_| b.bytes().all(|c| c.is_ascii_digit()));
                 return match (a_num, b_num) {
                     (Some(an), Some(bn)) => an.cmp(&bn),
                     (Some(_), None) => Ordering::Less,
@@ -166,8 +172,7 @@ pub fn compute_next_run(input: ScheduleTimeInput<'_>, reference_date: DateTime<U
     }
 
     let local_ref = reference_date.with_timezone(&Local);
-    let target_time =
-        NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or(NaiveTime::MIN);
+    let target_time = NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or(NaiveTime::MIN);
 
     let resolve_local = |date: NaiveDate| -> DateTime<Utc> {
         let naive = date.and_time(target_time);
@@ -248,10 +253,7 @@ pub fn clamp_u32(value: Option<f64>, min: u32, max: u32, fallback: u32) -> u32 {
 }
 
 /// Resolves the active UI language (`en` or `tr`) from user preference and OS locales.
-pub fn resolve_locale(
-    preference: LanguagePreference,
-    system_locales: &[&str],
-) -> ResolvedLanguage {
+pub fn resolve_locale(preference: LanguagePreference, system_locales: &[&str]) -> ResolvedLanguage {
     match preference {
         LanguagePreference::En => return ResolvedLanguage::En,
         LanguagePreference::Tr => return ResolvedLanguage::Tr,
@@ -283,18 +285,14 @@ mod tests {
         assert_eq!(parse_strict_hhmm("23:59"), Some((23, 59)));
 
         for invalid in [
-            "",
-            "9:00",
-            "24:00",
-            "03:60",
-            "14:30:00",
-            "03:45 ",
-            " 03:45",
-            "bad:45",
-            "+3:00",
+            "", "9:00", "24:00", "03:60", "14:30:00", "03:45 ", " 03:45", "bad:45", "+3:00",
             "03:-1",
         ] {
-            assert_eq!(parse_strict_hhmm(invalid), None, "expected None for {invalid:?}");
+            assert_eq!(
+                parse_strict_hhmm(invalid),
+                None,
+                "expected None for {invalid:?}"
+            );
         }
     }
 
@@ -318,7 +316,10 @@ mod tests {
         let feb_local = DateTime::parse_from_rfc3339(&feb_next)
             .unwrap()
             .with_timezone(&Local);
-        assert_eq!((feb_local.year(), feb_local.month(), feb_local.day()), (2026, 2, 28));
+        assert_eq!(
+            (feb_local.year(), feb_local.month(), feb_local.day()),
+            (2026, 2, 28)
+        );
 
         // Leap Feb 2024 -> 29
         let leap_ref = Local
@@ -338,7 +339,10 @@ mod tests {
         let leap_local = DateTime::parse_from_rfc3339(&leap_next)
             .unwrap()
             .with_timezone(&Local);
-        assert_eq!((leap_local.year(), leap_local.month(), leap_local.day()), (2024, 2, 29));
+        assert_eq!(
+            (leap_local.year(), leap_local.month(), leap_local.day()),
+            (2024, 2, 29)
+        );
 
         // April 2026 -> 30
         let apr_ref = Local
@@ -358,6 +362,9 @@ mod tests {
         let apr_local = DateTime::parse_from_rfc3339(&apr_next)
             .unwrap()
             .with_timezone(&Local);
-        assert_eq!((apr_local.year(), apr_local.month(), apr_local.day()), (2026, 4, 30));
+        assert_eq!(
+            (apr_local.year(), apr_local.month(), apr_local.day()),
+            (2026, 4, 30)
+        );
     }
 }

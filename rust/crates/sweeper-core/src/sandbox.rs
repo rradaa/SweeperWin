@@ -22,7 +22,9 @@ pub const SCAN_TARGETS: &[ScanTargetDefinition] = &[
         windows_path: r"C:\Windows\Temp",
         sandbox_rel_path: "C/Windows/Temp",
         safety_level: SafetyLevel::Safe,
-        extensions: &[".tmp", ".log", ".etl", ".cab", ".dmp", ".bak", ".old", ".chk"],
+        extensions: &[
+            ".tmp", ".log", ".etl", ".cab", ".dmp", ".bak", ".old", ".chk",
+        ],
         allow_extensionless_in_native: false,
         default_selected: true,
     },
@@ -360,11 +362,25 @@ pub fn resolve_native_windows_targets(
             vec![
                 join_win(
                     &local_app_data,
-                    &["Microsoft", "Edge", "User Data", "Default", "Cache", "Cache_Data"],
+                    &[
+                        "Microsoft",
+                        "Edge",
+                        "User Data",
+                        "Default",
+                        "Cache",
+                        "Cache_Data",
+                    ],
                 ),
                 join_win(
                     &local_app_data,
-                    &["Google", "Chrome", "User Data", "Default", "Cache", "Cache_Data"],
+                    &[
+                        "Google",
+                        "Chrome",
+                        "User Data",
+                        "Default",
+                        "Cache",
+                        "Cache_Data",
+                    ],
                 ),
                 join_win(
                     &local_app_data,
@@ -383,7 +399,13 @@ pub fn resolve_native_windows_targets(
                 ),
                 join_win(
                     &local_app_data,
-                    &["Opera Software", "Opera Stable", "Default", "Cache", "Cache_Data"],
+                    &[
+                        "Opera Software",
+                        "Opera Stable",
+                        "Default",
+                        "Cache",
+                        "Cache_Data",
+                    ],
                 ),
                 join_win(
                     &local_app_data,
@@ -452,11 +474,7 @@ pub fn get_target_directory_paths(target: &ScanTargetDefinition) -> Vec<PathBuf>
                 if !has_reparse_ancestor_or_file(&ff_profiles) {
                     if let Ok(entries) = std::fs::read_dir(ff_profiles) {
                         for entry in entries.flatten() {
-                            if entry
-                                .file_type()
-                                .map(|ft| ft.is_symlink())
-                                .unwrap_or(true)
-                            {
+                            if entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(true) {
                                 continue;
                             }
                             let entries_dir = entry.path().join("cache2").join("entries");

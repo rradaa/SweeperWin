@@ -14,9 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use sweeper_core::leftovers::{
-    scan_leftovers, LeftoverScanLevel, LeftoverScanRequest,
-};
+use sweeper_core::leftovers::{scan_leftovers, LeftoverScanLevel, LeftoverScanRequest};
 use sweeper_core::programs::InstalledProgram;
 
 fn make_lnk_bytes(target: &str, args: Option<&str>) -> Vec<u8> {
@@ -63,7 +61,10 @@ fn simulate_new_providers(
     let mut found_pos = HashSet::new();
     let mut found_neg = HashSet::new();
 
-    if matches!(level, LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced) {
+    if matches!(
+        level,
+        LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced
+    ) {
         // 15 new-source Association positives (RegisteredApplications -> Capabilities -> ProgID)
         let mut caps: HashMap<String, Vec<(String, String)>> = HashMap::new();
         let mut cmds: HashMap<String, String> = HashMap::new();
@@ -133,7 +134,12 @@ fn simulate_new_providers(
         }
         let exe_low = owned_exe.to_ascii_lowercase();
         for (id, data) in &rules {
-            if id_counts.get(&id.to_ascii_lowercase()).copied().unwrap_or(0) != 1 {
+            if id_counts
+                .get(&id.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0)
+                != 1
+            {
                 continue;
             }
             if let Some(app_part) = data.split('|').find_map(|p| p.strip_prefix("App=")) {
@@ -271,13 +277,7 @@ fn recall_dataset_evaluation() {
 
     let local = root.join("LOCALAPPDATA");
     for suffix in [
-        "-updater",
-        "_updater",
-        "-cache",
-        "_cache",
-        ".cache",
-        "-logs",
-        "_logs",
+        "-updater", "_updater", "-cache", "_cache", ".cache", "-logs", "_logs",
     ] {
         let dir = local.join(format!("{app_name}{suffix}"));
         fs::create_dir_all(&dir).unwrap();
@@ -481,8 +481,14 @@ fn recall_dataset_evaluation() {
             if pos_set.contains(k.as_str()) {
                 base_pos.insert(k.clone());
                 // Without V2 pre-uninstall identity snapshot, nothing may be selectable.
-                assert!(!item.decision.selectable, "Unexpected selectable without V2 snapshot: {k}");
-                assert!(!item.selected_by_default, "Unexpected default without V2 snapshot: {k}");
+                assert!(
+                    !item.decision.selectable,
+                    "Unexpected selectable without V2 snapshot: {k}"
+                );
+                assert!(
+                    !item.selected_by_default,
+                    "Unexpected default without V2 snapshot: {k}"
+                );
             } else if neg_set.contains(k.as_str()) {
                 found_neg.insert(k);
                 if item.decision.selectable {
@@ -524,12 +530,18 @@ fn recall_dataset_evaluation() {
         );
 
         // SPEC §5 hard thresholds
-        assert!(false_report_rate <= 1.0, "False report rate {false_report_rate:.2}% > 1%");
+        assert!(
+            false_report_rate <= 1.0,
+            "False report rate {false_report_rate:.2}% > 1%"
+        );
         assert_eq!(false_selectable, 0, "Expected 0 false selectable");
         assert_eq!(false_default, 0, "Expected 0 false default");
         // Verify all 12 Default LNK positives were discovered at every level.
         for lnk in &default_expected {
-            assert!(v2_pos.contains(*lnk), "Missing expected Default LNK {lnk} at {level:?}");
+            assert!(
+                v2_pos.contains(*lnk),
+                "Missing expected Default LNK {lnk} at {level:?}"
+            );
         }
 
         if matches!(level, LeftoverScanLevel::Advanced) {

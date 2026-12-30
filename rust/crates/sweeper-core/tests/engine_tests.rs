@@ -11,7 +11,9 @@ use sweeper_core::cli_parser::{
     parse_cli_line, tokenize_cli_line, wildcard_to_regex, BrowserId, CliBinaryName, ExportFormat,
     ParsedCliCommand, ScanLevel,
 };
-use sweeper_core::sandbox::{resolve_native_windows_targets, to_windows_display_path, SCAN_TARGETS};
+use sweeper_core::sandbox::{
+    resolve_native_windows_targets, to_windows_display_path, SCAN_TARGETS,
+};
 use sweeper_core::scanner::{scan_directory_stream, StreamScanOptions};
 use sweeper_core::schedule::{compare_semver, compute_next_run, resolve_locale, ScheduleTimeInput};
 use sweeper_core::security::{
@@ -55,11 +57,26 @@ fn security_sanitize_single_file_name_blocks_traversal_and_hidden() {
         sanitize_single_file_name("sample_secret.txt", "fallback.txt"),
         "sample_secret.txt"
     );
-    assert_eq!(sanitize_single_file_name("..", "fallback.txt"), "fallback.txt");
-    assert_eq!(sanitize_single_file_name(".", "fallback.txt"), "fallback.txt");
-    assert_eq!(sanitize_single_file_name("...", "fallback.txt"), "fallback.txt");
-    assert_eq!(sanitize_single_file_name(".hidden", "fallback.txt"), "hidden");
-    assert_eq!(sanitize_single_file_name("..hidden", "fallback.txt"), "hidden");
+    assert_eq!(
+        sanitize_single_file_name("..", "fallback.txt"),
+        "fallback.txt"
+    );
+    assert_eq!(
+        sanitize_single_file_name(".", "fallback.txt"),
+        "fallback.txt"
+    );
+    assert_eq!(
+        sanitize_single_file_name("...", "fallback.txt"),
+        "fallback.txt"
+    );
+    assert_eq!(
+        sanitize_single_file_name(".hidden", "fallback.txt"),
+        "hidden"
+    );
+    assert_eq!(
+        sanitize_single_file_name("..hidden", "fallback.txt"),
+        "hidden"
+    );
     assert_eq!(
         sanitize_single_file_name("../../etc/passwd", "fallback.txt"),
         "passwd"
@@ -89,7 +106,9 @@ fn security_github_segment_and_url_validation() {
         .as_deref(),
         Some("https://objects.githubusercontent.com/release/SweeperWin-Setup.exe")
     );
-    assert!(sanitize_github_release_url("https://user:pass@github.com/rradaa/sweeperwin").is_none());
+    assert!(
+        sanitize_github_release_url("https://user:pass@github.com/rradaa/sweeperwin").is_none()
+    );
     assert!(sanitize_github_release_url("javascript:alert(1)").is_none());
     assert!(sanitize_github_release_url("http://127.0.0.1:8080/release").is_none());
     assert!(sanitize_github_release_url("https://evil.com/SweeperWin-Setup.exe").is_none());
@@ -103,8 +122,14 @@ fn schedule_compare_semver_follows_semver_2() {
     assert_eq!(compare_semver("1.1.9", "1.2.0"), Ordering::Less);
     assert_eq!(compare_semver("1.2.0", "1.2.0-beta.1"), Ordering::Greater);
     assert_eq!(compare_semver("1.2.0-alpha.1", "1.2.0"), Ordering::Less);
-    assert_eq!(compare_semver("1.0.0-beta.10", "1.0.0-beta.2"), Ordering::Greater);
-    assert_eq!(compare_semver("1.0.0-beta.2", "1.0.0-beta.10"), Ordering::Less);
+    assert_eq!(
+        compare_semver("1.0.0-beta.10", "1.0.0-beta.2"),
+        Ordering::Greater
+    );
+    assert_eq!(
+        compare_semver("1.0.0-beta.2", "1.0.0-beta.10"),
+        Ordering::Less
+    );
 }
 
 #[test]
@@ -120,7 +145,9 @@ fn schedule_compute_next_run_daily_weekly_monthly_and_idle() {
         },
         ref_dt,
     );
-    let daily_dt = DateTime::parse_from_rfc3339(&daily_iso).unwrap().with_timezone(&Utc);
+    let daily_dt = DateTime::parse_from_rfc3339(&daily_iso)
+        .unwrap()
+        .with_timezone(&Utc);
     assert!(daily_dt > ref_dt);
 
     let weekly_iso = compute_next_run(
@@ -162,7 +189,9 @@ fn schedule_compute_next_run_daily_weekly_monthly_and_idle() {
         },
         ref_dt,
     );
-    let idle_dt = DateTime::parse_from_rfc3339(&idle_iso).unwrap().with_timezone(&Utc);
+    let idle_dt = DateTime::parse_from_rfc3339(&idle_iso)
+        .unwrap()
+        .with_timezone(&Utc);
     assert_eq!((idle_dt - ref_dt).num_minutes(), 15);
 }
 
@@ -265,7 +294,9 @@ async fn scanner_and_shredder_stream_filter_and_3pass_dod() {
     let file_no_ext = sub_dir.join("README_NO_EXT");
     tokio::fs::write(&file_a, vec![0x61u8; 4096]).await.unwrap();
     tokio::fs::write(&file_b, vec![0x62u8; 2048]).await.unwrap();
-    tokio::fs::write(&file_no_ext, vec![0x63u8; 1024]).await.unwrap();
+    tokio::fs::write(&file_no_ext, vec![0x63u8; 1024])
+        .await
+        .unwrap();
 
     let ten_days_ago = SystemTime::now() - Duration::from_secs(10 * 86_400);
     std::fs::File::options()
@@ -289,7 +320,10 @@ async fn scanner_and_shredder_stream_filter_and_3pass_dod() {
     .await;
     assert_eq!(full_scan.file_count, 2);
     assert_eq!(full_scan.total_bytes, 6144);
-    assert!(!full_scan.files.iter().any(|f| f.file_name == "README_NO_EXT"));
+    assert!(!full_scan
+        .files
+        .iter()
+        .any(|f| f.file_name == "README_NO_EXT"));
 
     let aged_scan = scan_directory_stream(
         &sub_dir,
@@ -433,13 +467,20 @@ fn sandbox_native_windows_target_resolution() {
         .unwrap();
 
     let mut env = HashMap::new();
-    env.insert("LOCALAPPDATA".into(), r"C:\Users\Alice\AppData\Local".into());
+    env.insert(
+        "LOCALAPPDATA".into(),
+        r"C:\Users\Alice\AppData\Local".into(),
+    );
     env.insert("WINDIR".into(), r"C:\Windows".into());
     env.insert("TEMP".into(), r"C:\Users\Alice\AppData\Local\Temp".into());
 
     let browser_dirs = resolve_native_windows_targets(browser, &env, r"C:\Users\Alice");
-    assert!(browser_dirs.iter().any(|d| d.contains("Edge") && d.contains("Cache")));
-    assert!(browser_dirs.iter().any(|d| d.contains("Chrome") && d.contains("Cache")));
+    assert!(browser_dirs
+        .iter()
+        .any(|d| d.contains("Edge") && d.contains("Cache")));
+    assert!(browser_dirs
+        .iter()
+        .any(|d| d.contains("Chrome") && d.contains("Cache")));
     assert!(browser_dirs.iter().any(|d| d.contains("Brave")));
     assert!(browser.allow_extensionless_in_native);
 
@@ -447,8 +488,14 @@ fn sandbox_native_windows_target_resolution() {
     assert_eq!(dump_dirs.len(), 2);
     assert!(dump_dirs.iter().any(|d| d.contains("Minidump")));
 
-    assert_eq!(to_windows_display_path(r"D:\Logs\trace.tmp"), r"D:\Logs\trace.tmp");
-    assert_eq!(to_windows_display_path("C:/Users/Alice/test.log"), r"C:\Users\Alice\test.log");
+    assert_eq!(
+        to_windows_display_path(r"D:\Logs\trace.tmp"),
+        r"D:\Logs\trace.tmp"
+    );
+    assert_eq!(
+        to_windows_display_path("C:/Users/Alice/test.log"),
+        r"C:\Users\Alice\test.log"
+    );
 }
 
 #[test]
@@ -527,7 +574,10 @@ fn cli_parser_supports_xcmd_and_xuninpro_commands() {
     );
 
     assert_eq!(
-        parse_cli_line(r#"XUninPro /mu "7-Zip 24.08" /path "C:\Program Files\7-Zip" /mode Advanced /64"#).unwrap(),
+        parse_cli_line(
+            r#"XUninPro /mu "7-Zip 24.08" /path "C:\Program Files\7-Zip" /mode Advanced /64"#
+        )
+        .unwrap(),
         ParsedCliCommand::StandardUninstall {
             binary: CliBinaryName::XUninPro,
             program_name: "7-Zip 24.08".into(),
@@ -662,9 +712,16 @@ async fn shred_batch_dedupes_normalized_paths_and_preserves_display_path() {
         None => std::env::remove_var("SWEEPER_NATIVE_WINDOWS"),
     }
 
-    assert_eq!(job.results.len(), 1, "normalized duplicate path should be deduplicated");
+    assert_eq!(
+        job.results.len(),
+        1,
+        "normalized duplicate path should be deduplicated"
+    );
     assert!(job.results[0].success);
-    assert_eq!(job.results[0].display_path, r"C:\Windows\Temp\dedupe_test_file.tmp");
+    assert_eq!(
+        job.results[0].display_path,
+        r"C:\Windows\Temp\dedupe_test_file.tmp"
+    );
 }
 
 #[tokio::test]
@@ -717,11 +774,9 @@ async fn tools_duplicate_two_phase_scan_and_confined_cleanup() {
     assert!(outside_file.exists());
 
     // Auto cleanup deletes exactly 1 duplicate and keeps the other + non-duplicates
-    let (removed, freed) = sweeper_core::tools::clean_duplicates_in_roots(
-        Vec::new(),
-        std::slice::from_ref(&root),
-    )
-    .await;
+    let (removed, freed) =
+        sweeper_core::tools::clean_duplicates_in_roots(Vec::new(), std::slice::from_ref(&root))
+            .await;
     assert_eq!(removed, 1);
     assert_eq!(freed, 20_480);
     assert!(same_edges_diff_mid.exists());
@@ -740,7 +795,8 @@ async fn programs_extension_removal_blocks_traversal_and_outside_paths() {
     .await;
     assert!(err.is_err());
 
-    let err_empty = sweeper_core::programs::remove_browser_extension("", "Empty", "Chrome", false, false).await;
+    let err_empty =
+        sweeper_core::programs::remove_browser_extension("", "Empty", "Chrome", false, false).await;
     assert!(err_empty.is_err());
 }
 
@@ -749,7 +805,8 @@ async fn tools_toggle_autorun_rejects_unsafe_names() {
     let err_empty = sweeper_core::tools::toggle_autorun_item("HKCU\\Run::x", "", false).await;
     assert!(err_empty.is_err());
 
-    let err_null = sweeper_core::tools::toggle_autorun_item("HKCU\\Run::x", "bad\0name", false).await;
+    let err_null =
+        sweeper_core::tools::toggle_autorun_item("HKCU\\Run::x", "bad\0name", false).await;
     assert!(err_null.is_err());
 
     let err_newline =
@@ -810,8 +867,12 @@ fn programs_force_uninstall_dir_guard_blocks_system_and_traversal_paths() {
 
     if let Ok(profile) = std::env::var("USERPROFILE") {
         assert!(!is_safe_force_uninstall_dir(Path::new(&profile)));
-        assert!(!is_safe_force_uninstall_dir(&Path::new(&profile).join("Desktop")));
-        assert!(!is_safe_force_uninstall_dir(&Path::new(&profile).join("Documents")));
+        assert!(!is_safe_force_uninstall_dir(
+            &Path::new(&profile).join("Desktop")
+        ));
+        assert!(!is_safe_force_uninstall_dir(
+            &Path::new(&profile).join("Documents")
+        ));
     }
 
     assert!(is_safe_force_uninstall_dir(Path::new(
@@ -980,18 +1041,16 @@ fn programs_parse_uninstall_command_variants() {
     );
     assert_eq!(revo.1, vec!["/SILENT", "/NORESTART"]);
 
-    let unquoted = parse_uninstall_command(
-        r"C:\Program Files\Vendor Name\App\uninstall.exe /S",
-    )
-    .unwrap();
+    let unquoted =
+        parse_uninstall_command(r"C:\Program Files\Vendor Name\App\uninstall.exe /S").unwrap();
     assert_eq!(
         unquoted.0,
         r"C:\Program Files\Vendor Name\App\uninstall.exe"
     );
     assert_eq!(unquoted.1, vec!["/S"]);
 
-    let msi = parse_uninstall_command("MsiExec.exe /I{12345678-1234-1234-1234-1234567890AB}")
-        .unwrap();
+    let msi =
+        parse_uninstall_command("MsiExec.exe /I{12345678-1234-1234-1234-1234567890AB}").unwrap();
     assert_eq!(msi.0, "MsiExec.exe");
     assert_eq!(msi.1, vec!["/I{12345678-1234-1234-1234-1234567890AB}"]);
 
@@ -1068,14 +1127,23 @@ fn browser_cache_targets_only_safe_http_cache_dirs() {
         .find(|t| t.id == JunkCategoryId::BrowserCache)
         .unwrap();
     let mut env = HashMap::new();
-    env.insert("LOCALAPPDATA".into(), r"C:\Users\Alice\AppData\Local".into());
+    env.insert(
+        "LOCALAPPDATA".into(),
+        r"C:\Users\Alice\AppData\Local".into(),
+    );
     env.insert("APPDATA".into(), r"C:\Users\Alice\AppData\Roaming".into());
     env.insert("WINDIR".into(), r"C:\Windows".into());
 
     let dirs = resolve_native_windows_targets(browser, &env, r"C:\Users\Alice");
-    assert!(dirs.iter().any(|d| d.ends_with(r"Chrome\User Data\Default\Cache\Cache_Data")));
-    assert!(dirs.iter().any(|d| d.ends_with(r"Edge\User Data\Default\Cache\Cache_Data")));
-    assert!(dirs.iter().any(|d| d.ends_with(r"Brave-Browser\User Data\Default\Cache\Cache_Data")));
+    assert!(dirs
+        .iter()
+        .any(|d| d.ends_with(r"Chrome\User Data\Default\Cache\Cache_Data")));
+    assert!(dirs
+        .iter()
+        .any(|d| d.ends_with(r"Edge\User Data\Default\Cache\Cache_Data")));
+    assert!(dirs
+        .iter()
+        .any(|d| d.ends_with(r"Brave-Browser\User Data\Default\Cache\Cache_Data")));
     assert!(!dirs.iter().any(|d| d.contains("Code Cache")));
     assert!(!dirs.iter().any(|d| d.contains("GPUCache")));
 }
@@ -1223,7 +1291,13 @@ fn programs_detect_squirrel_info_and_descendant_pids() {
     assert_eq!(detected_from_ver.root_dir, app_root);
 
     // Process tree descendant collection (root 10 -> 20, 30; 20 -> 40; unrelated 99)
-    let snap = vec![(10, Some(1)), (20, Some(10)), (30, Some(10)), (40, Some(20)), (99, Some(5))];
+    let snap = vec![
+        (10, Some(1)),
+        (20, Some(10)),
+        (30, Some(10)),
+        (40, Some(20)),
+        (99, Some(5)),
+    ];
     let mut children = collect_descendant_pids(10, &snap);
     children.sort();
     assert_eq!(children, vec![20, 30, 40]);
@@ -1295,7 +1369,10 @@ fn leftovers_cross_app_install_path_veto_and_word_boundary_matching() {
 
     // Word boundary check prevents short/unrelated substring collisions
     let tokens = vec!["Zoom".to_string(), "AcmeStudio".to_string()];
-    assert_eq!(match_token_detail("Zoom", &tokens), Some(("Zoom".to_string(), true)));
+    assert_eq!(
+        match_token_detail("Zoom", &tokens),
+        Some(("Zoom".to_string(), true))
+    );
     assert_eq!(
         match_token_detail("Zoom Cache", &tokens),
         Some(("Zoom".to_string(), false))
@@ -1468,10 +1545,18 @@ async fn leftovers_clean_aborts_registry_deletion_when_backup_fails() {
         };
         let tracker = RegistryProgressTracker::new("bkp-abort", Arc::new(AtomicBool::new(false)));
         let cancel = AtomicBool::new(false);
-        let walk_out = run_walk_on_roots(&backend, std::slice::from_ref(&root_id), &cfg, &tracker, &cancel);
-        let Some(val_finding) = walk_out.findings.into_iter().find(|f| {
-            matches!(&f.target, Target::Reg { value: Some(v), .. } if v == &val_name)
-        }) else {
+        let walk_out = run_walk_on_roots(
+            &backend,
+            std::slice::from_ref(&root_id),
+            &cfg,
+            &tracker,
+            &cancel,
+        );
+        let Some(val_finding) = walk_out
+            .findings
+            .into_iter()
+            .find(|f| matches!(&f.target, Target::Reg { value: Some(v), .. } if v == &val_name))
+        else {
             panic!("expected walk to discover selectable backup-abort value");
         };
         assert!(val_finding.selectable);
@@ -1529,7 +1614,10 @@ async fn leftovers_clean_aborts_registry_deletion_when_backup_fails() {
         assert_eq!(report.deleted_count, 0);
         assert_eq!(report.failed_items.len(), 1);
         assert_eq!(report.verification.len(), 1);
-        assert_eq!(report.verification[0].status, LeftoverVerificationStatus::Kept);
+        assert_eq!(
+            report.verification[0].status,
+            LeftoverVerificationStatus::Kept
+        );
         assert_eq!(report.registry_results.len(), 1);
         assert_eq!(
             report.registry_results[0].status,
@@ -1547,21 +1635,17 @@ fn programs_extract_steam_uninstall_url_variants() {
     use sweeper_core::programs::extract_steam_uninstall_url;
 
     assert_eq!(
-        extract_steam_uninstall_url(r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/1222140"#),
+        extract_steam_uninstall_url(
+            r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/1222140"#
+        ),
         Some("steam://uninstall/1222140".to_string())
     );
     assert_eq!(
         extract_steam_uninstall_url("STEAM://UNINSTALL/1952920"),
         Some("steam://uninstall/1952920".to_string())
     );
-    assert_eq!(
-        extract_steam_uninstall_url("steam://uninstall/"),
-        None
-    );
-    assert_eq!(
-        extract_steam_uninstall_url("steam://uninstall/abc"),
-        None
-    );
+    assert_eq!(extract_steam_uninstall_url("steam://uninstall/"), None);
+    assert_eq!(extract_steam_uninstall_url("steam://uninstall/abc"), None);
     assert_eq!(
         extract_steam_uninstall_url(r#""C:\Apps\OpenCode\opencode-desktop.exe" --uninstall"#),
         None
@@ -1715,10 +1799,18 @@ fn tools_is_startup_approved_enabled_matches_windows_semantics() {
     use sweeper_core::tools::is_startup_approved_enabled;
 
     assert!(is_startup_approved_enabled(&[]));
-    assert!(is_startup_approved_enabled(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
-    assert!(is_startup_approved_enabled(&[6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
-    assert!(!is_startup_approved_enabled(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
-    assert!(!is_startup_approved_enabled(&[7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    assert!(is_startup_approved_enabled(&[
+        2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]));
+    assert!(is_startup_approved_enabled(&[
+        6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]));
+    assert!(!is_startup_approved_enabled(&[
+        3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]));
+    assert!(!is_startup_approved_enabled(&[
+        7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]));
 }
 
 #[test]
@@ -1730,11 +1822,17 @@ fn programs_msi_guid_and_uninstall_arg_normalization() {
         Some("{12345678-1234-1234-1234-1234567890AB}".into())
     );
     assert_eq!(extract_msi_product_guid("not-a-guid"), None);
-    assert_eq!(extract_msi_product_guid("{12345678-1234-1234-1234-ZZZZZZZZZZZZ}"), None);
+    assert_eq!(
+        extract_msi_product_guid("{12345678-1234-1234-1234-ZZZZZZZZZZZZ}"),
+        None
+    );
 
     let norm1 = normalize_msi_uninstall_args(
         r"C:\Windows\System32\msiexec.exe",
-        vec!["/I{12345678-1234-1234-1234-1234567890AB}".into(), "/qn".into()],
+        vec![
+            "/I{12345678-1234-1234-1234-1234567890AB}".into(),
+            "/qn".into(),
+        ],
     );
     assert_eq!(
         norm1,
@@ -1745,10 +1843,7 @@ fn programs_msi_guid_and_uninstall_arg_normalization() {
         "MsiExec.exe",
         vec!["-i".into(), "{12345678-1234-1234-1234-1234567890AB}".into()],
     );
-    assert_eq!(
-        norm2,
-        vec!["/X", "{12345678-1234-1234-1234-1234567890AB}"]
-    );
+    assert_eq!(norm2, vec!["/X", "{12345678-1234-1234-1234-1234567890AB}"]);
 
     let untouched = normalize_msi_uninstall_args("unins000.exe", vec!["/I".into()]);
     assert_eq!(untouched, vec!["/I"]);
@@ -1786,7 +1881,9 @@ fn programs_extract_protocol_uninstall_url_variants() {
     use sweeper_core::programs::extract_protocol_uninstall_url;
 
     assert_eq!(
-        extract_protocol_uninstall_url(r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/1222140"#),
+        extract_protocol_uninstall_url(
+            r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/1222140"#
+        ),
         Some("steam://uninstall/1222140".into())
     );
     assert_eq!(
@@ -1932,7 +2029,7 @@ fn leftovers_risk_flags_disable_default_selection() {
             reason: "test".into(),
             match_detail: String::new(),
             risk_flags: vec!["shared_key".into()],
-        registry: None,
+            registry: None,
         },
         LeftoverItem {
             decision: Default::default(),
@@ -1947,7 +2044,7 @@ fn leftovers_risk_flags_disable_default_selection() {
             reason: "test".into(),
             match_detail: String::new(),
             risk_flags: Vec::new(),
-        registry: None,
+            registry: None,
         },
         LeftoverItem {
             decision: Default::default(),
@@ -1962,7 +2059,7 @@ fn leftovers_risk_flags_disable_default_selection() {
             reason: "test".into(),
             match_detail: String::new(),
             risk_flags: Vec::new(),
-        registry: None,
+            registry: None,
         },
     ];
     enforce_default_selection_rules(&mut items);
@@ -2022,10 +2119,20 @@ fn settings_exclusions_filter_leftovers_and_tools() {
     };
 
     assert!(is_path_excluded(r"C:\Users\Demo\KeepFolder", &s));
-    assert!(is_path_excluded(r"C:\Users\Demo\KeepFolder\sub\file.tmp", &s));
-    assert!(!is_path_excluded(r"C:\Users\Demo\KeepFolderOther\file.tmp", &s));
+    assert!(is_path_excluded(
+        r"C:\Users\Demo\KeepFolder\sub\file.tmp",
+        &s
+    ));
+    assert!(!is_path_excluded(
+        r"C:\Users\Demo\KeepFolderOther\file.tmp",
+        &s
+    ));
     assert!(is_program_excluded("Docker Desktop", "", &s));
-    assert!(is_program_excluded("CustomApp", r"C:\Users\Demo\KeepFolder\CustomApp", &s));
+    assert!(is_program_excluded(
+        "CustomApp",
+        r"C:\Users\Demo\KeepFolder\CustomApp",
+        &s
+    ));
     assert!(!is_program_excluded("7-Zip", r"C:\Program Files\7-Zip", &s));
 }
 
@@ -2035,9 +2142,12 @@ async fn backup_prune_old_backups_clears_evicted_files() {
     let mut list = Vec::new();
     for i in 0..4 {
         let fname = format!("snap_{i}.reg");
-        tokio::fs::write(dir.path().join(&fname), "Windows Registry Editor Version 5.00\r\n")
-            .await
-            .unwrap();
+        tokio::fs::write(
+            dir.path().join(&fname),
+            "Windows Registry Editor Version 5.00\r\n",
+        )
+        .await
+        .unwrap();
         list.push(sweeper_core::backup::BackupSnapshot {
             id: format!("bkp_{i}"),
             name: format!("Snap {i}"),
@@ -2049,13 +2159,8 @@ async fn backup_prune_old_backups_clears_evicted_files() {
             ..Default::default()
         });
     }
-    let removed = sweeper_core::backup::prune_snapshots_in_dir(
-        dir.path(),
-        &mut list,
-        2,
-        1024 * 1024,
-    )
-    .await;
+    let removed =
+        sweeper_core::backup::prune_snapshots_in_dir(dir.path(), &mut list, 2, 1024 * 1024).await;
     assert_eq!(removed, 2);
     assert_eq!(list.len(), 2);
     assert!(dir.path().join("snap_0.reg").exists());
@@ -2072,7 +2177,9 @@ async fn settings_corrupt_json_backs_up_and_self_heals() {
     std::env::set_var("SWEEPER_DATA_DIR", dir.path());
 
     let settings_path = dir.path().join("settings.json");
-    tokio::fs::write(&settings_path, "{broken-json!!!").await.unwrap();
+    tokio::fs::write(&settings_path, "{broken-json!!!")
+        .await
+        .unwrap();
 
     let loaded = sweeper_core::settings::load_settings().await;
     assert_eq!(loaded.theme_mode, "dark");
@@ -2166,8 +2273,14 @@ async fn e2e_sandbox_full_lifecycle_scan_veto_exclusion_and_clean() {
             install_location: fake_app.to_string_lossy().into_owned(),
             level: LeftoverScanLevel::Moderate,
             trace_files: vec![
-                protected_app.join("keep.exe").to_string_lossy().into_owned(),
-                excluded_dir.join("keep_ex.tmp").to_string_lossy().into_owned(),
+                protected_app
+                    .join("keep.exe")
+                    .to_string_lossy()
+                    .into_owned(),
+                excluded_dir
+                    .join("keep_ex.tmp")
+                    .to_string_lossy()
+                    .into_owned(),
             ],
             ..Default::default()
         },
@@ -2179,15 +2292,28 @@ async fn e2e_sandbox_full_lifecycle_scan_veto_exclusion_and_clean() {
     let fake_norm = fake_app.to_string_lossy().to_lowercase();
     let prot_norm = protected_app.to_string_lossy().to_lowercase();
     let excl_norm = excluded_dir.to_string_lossy().to_lowercase();
-    assert!(report.items.iter().any(|i| i.path.to_lowercase() == fake_norm));
-    assert!(!report.items.iter().any(|i| i.path.to_lowercase().starts_with(&prot_norm)));
-    assert!(!report.items.iter().any(|i| i.path.to_lowercase().starts_with(&excl_norm)));
+    assert!(report
+        .items
+        .iter()
+        .any(|i| i.path.to_lowercase() == fake_norm));
+    assert!(!report
+        .items
+        .iter()
+        .any(|i| i.path.to_lowercase().starts_with(&prot_norm)));
+    assert!(!report
+        .items
+        .iter()
+        .any(|i| i.path.to_lowercase().starts_with(&excl_norm)));
 
     // Tools duplicate scan detects the 2 copies; large file scan skips excluded dir
     let dupes = sweeper_core::tools::scan_duplicates_in_roots(std::slice::from_ref(&dup_dir));
     assert_eq!(dupes.duplicate_count, 1);
-    let large = sweeper_core::tools::walk_large_files(&[sandbox.path().to_path_buf()], 18_000, 4, 1_000);
-    assert!(large.items.is_empty(), "excluded directory should hide big_excluded.bin");
+    let large =
+        sweeper_core::tools::walk_large_files(&[sandbox.path().to_path_buf()], 18_000, 4, 1_000);
+    assert!(
+        large.items.is_empty(),
+        "excluded directory should hide big_excluded.bin"
+    );
 
     // A caller-supplied path without a prior uninstall is discovery-only.
     // The paired positive lifecycle lives in leftovers::policy::tests.
@@ -2200,7 +2326,7 @@ async fn e2e_sandbox_full_lifecycle_scan_veto_exclusion_and_clean() {
         items: report.items,
         delete_mode: LeftoverDeleteMode::Permanent,
         schedule_locked_on_reboot: false,
-    registry_plan: None,
+        registry_plan: None,
     })
     .await;
     assert_eq!(clean_res.deleted_count, 0);
@@ -2249,10 +2375,16 @@ async fn steam_game_leftover_scan_never_flags_steam_client_or_valve_registry() {
         r"C:\Windows\System32\msiexec.exe",
         r"C:\Windows\System32\rundll32.exe",
     ] {
-        assert!(is_shared_launcher_or_host(bin), "must detect shared launcher/host: {bin}");
+        assert!(
+            is_shared_launcher_or_host(bin),
+            "must detect shared launcher/host: {bin}"
+        );
     }
 
-    assert_eq!(is_target_itself_launcher("Counter-Strike 2", "Steam App 730"), None);
+    assert_eq!(
+        is_target_itself_launcher("Counter-Strike 2", "Steam App 730"),
+        None
+    );
     assert_eq!(is_target_itself_launcher("Steam", "Steam App 730"), None);
 
     // Token extraction must never yield "steam", "steamapps", "valve", "common", etc.
@@ -2262,7 +2394,16 @@ async fn steam_game_leftover_scan_never_flags_steam_client_or_valve_registry() {
         r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive",
         r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/730"#,
     );
-    for forbidden in ["steam", "steamapps", "valve", "common", "games", "epic", "ubisoft", "riot"] {
+    for forbidden in [
+        "steam",
+        "steamapps",
+        "valve",
+        "common",
+        "games",
+        "epic",
+        "ubisoft",
+        "riot",
+    ] {
         assert!(
             !tokens.iter().any(|t| t.eq_ignore_ascii_case(forbidden)),
             "forbidden launcher token leaked into scan tokens: {forbidden} (got {tokens:?})"
@@ -2348,8 +2489,16 @@ async fn steam_game_leftover_scan_never_flags_steam_client_or_valve_registry() {
 
     for item in &report.items {
         let p_low = item.path.to_lowercase();
-        assert!(!p_low.ends_with(r"\steam.exe"), "steam.exe leaked: {}", item.path);
-        assert!(!p_low.ends_with(r"\steam"), "Steam root leaked: {}", item.path);
+        assert!(
+            !p_low.ends_with(r"\steam.exe"),
+            "steam.exe leaked: {}",
+            item.path
+        );
+        assert!(
+            !p_low.ends_with(r"\steam"),
+            "Steam root leaked: {}",
+            item.path
+        );
         assert!(
             !p_low.ends_with(r"\steamapps\common"),
             "steamapps\\common root leaked: {}",
@@ -2367,8 +2516,7 @@ async fn steam_game_leftover_scan_never_flags_steam_client_or_valve_registry() {
 fn steam_client_itself_is_not_blocked_by_launcher_guard() {
     use sweeper_core::leftovers::extract_program_tokens;
     use sweeper_core::programs::{
-        is_protected_launcher_path, is_protected_launcher_registry_path,
-        is_target_itself_launcher,
+        is_protected_launcher_path, is_protected_launcher_registry_path, is_target_itself_launcher,
     };
 
     assert_eq!(is_target_itself_launcher("Steam", "Steam"), Some("steam"));
@@ -2421,7 +2569,9 @@ async fn steam_protocol_polling_completes_on_manifest_removal_and_supports_cance
     // 1. Manifest removal completes quickly without waiting on steam.exe process tree.
     let tmp = tempfile::tempdir().unwrap();
     let steamapps = tmp.path().join("Steam").join("steamapps");
-    let game_dir = steamapps.join("common").join("Counter-Strike Global Offensive");
+    let game_dir = steamapps
+        .join("common")
+        .join("Counter-Strike Global Offensive");
     std::fs::create_dir_all(&game_dir).unwrap();
     let manifest = steamapps.join("appmanifest_730.acf");
     std::fs::write(&manifest, "\"AppState\" { \"appid\" \"730\" }").unwrap();
@@ -2434,7 +2584,10 @@ async fn steam_protocol_polling_completes_on_manifest_removal_and_supports_cance
             tmp.path().join("Steam").join("steam.exe").to_string_lossy()
         ),
     );
-    assert!(found.iter().any(|p| p == &manifest), "must find appmanifest_730.acf");
+    assert!(
+        found.iter().any(|p| p == &manifest),
+        "must find appmanifest_730.acf"
+    );
 
     let manifest_clone = manifest.clone();
     tokio::spawn(async move {
@@ -2490,7 +2643,8 @@ fn p0_1_turkish_i_utf8_no_panic_and_accurate_parsing() {
 
     // Turkish capital İ expands byte length in to_lowercase() (2 bytes -> 3 bytes).
     let uninst = r"C:\Users\İbrahim\App\uninstall.exe /SILENT";
-    let (exe, _args, tail) = parse_uninstall_command_with_tail(uninst).expect("must parse Turkish path");
+    let (exe, _args, tail) =
+        parse_uninstall_command_with_tail(uninst).expect("must parse Turkish path");
     assert_eq!(exe, r"C:\Users\İbrahim\App\uninstall.exe");
     assert_eq!(tail, "/SILENT");
 
@@ -2504,7 +2658,9 @@ fn p0_1_turkish_i_utf8_no_panic_and_accurate_parsing() {
         Some("730".to_string())
     );
     assert_eq!(
-        extract_protocol_uninstall_url(r#"C:\Users\İbrahim\epic.exe com.epicgames.launcher://apps/Fn?action=uninstall"#),
+        extract_protocol_uninstall_url(
+            r#"C:\Users\İbrahim\epic.exe com.epicgames.launcher://apps/Fn?action=uninstall"#
+        ),
         Some("com.epicgames.launcher://apps/Fn?action=uninstall".to_string())
     );
 
@@ -2618,8 +2774,10 @@ fn p0_5_expanded_launcher_protection_and_clean_request_program_id() {
         );
     }
 
-    let json = r#"{"programName":"Steam","programId":"steam","items":[],"deleteMode":"recycle_bin"}"#;
-    let parsed: LeftoverCleanRequest = serde_json::from_str(json).expect("programId must deserialize");
+    let json =
+        r#"{"programName":"Steam","programId":"steam","items":[],"deleteMode":"recycle_bin"}"#;
+    let parsed: LeftoverCleanRequest =
+        serde_json::from_str(json).expect("programId must deserialize");
     assert_eq!(parsed.program_id, "steam");
 }
 
@@ -2662,7 +2820,9 @@ fn p0_6_system_path_hard_blocks_single_file_unc_and_traversal() {
         );
     }
 
-    assert!(is_safe_target_file_path(Path::new(r"C:\Users\Test\Desktop\doc.txt")));
+    assert!(is_safe_target_file_path(Path::new(
+        r"C:\Users\Test\Desktop\doc.txt"
+    )));
 }
 
 #[tokio::test]
@@ -2691,7 +2851,7 @@ async fn p0_7_clean_leftovers_aborts_registry_and_env_when_backup_fails() {
                 reason: "test".into(),
                 match_detail: "test".into(),
                 risk_flags: Vec::new(),
-            registry: None,
+                registry: None,
             },
             LeftoverItem {
                 decision: Default::default(),
@@ -2706,12 +2866,12 @@ async fn p0_7_clean_leftovers_aborts_registry_and_env_when_backup_fails() {
                 reason: "test".into(),
                 match_detail: "test".into(),
                 risk_flags: Vec::new(),
-            registry: None,
+                registry: None,
             },
         ],
         delete_mode: LeftoverDeleteMode::RecycleBin,
         schedule_locked_on_reboot: false,
-    registry_plan: None,
+        registry_plan: None,
     };
 
     let report = clean_leftovers(req).await;
@@ -2774,7 +2934,8 @@ fn p1_4_extensionless_hosts_and_p1_9_utf16le_reg_bom_and_p1_10_reparse_flags() {
     assert!(tail_cmd.contains("uninst.bat"));
 
     let (exe_msi, _args2, tail_msi) =
-        parse_uninstall_command_with_tail("msiexec /X{11111111-2222-3333-4444-555555555555}").unwrap();
+        parse_uninstall_command_with_tail("msiexec /X{11111111-2222-3333-4444-555555555555}")
+            .unwrap();
     assert_eq!(exe_msi, "msiexec");
     assert!(tail_msi.contains("/X{11111111"));
 
@@ -2837,14 +2998,24 @@ fn p0_2_and_p2_2_trailing_dot_space_and_ipv6_loopback_unc_blocked() {
 
     // Trailing dot/space Windows path normalization bypasses must be rejected.
     assert!(!is_safe_force_uninstall_dir(Path::new(r"C:\Windows.")));
-    assert!(!is_safe_force_uninstall_dir(Path::new(r"C:\Windows.\System32")));
+    assert!(!is_safe_force_uninstall_dir(Path::new(
+        r"C:\Windows.\System32"
+    )));
     assert!(!is_safe_force_uninstall_dir(Path::new(r"C:\Windows \Temp")));
-    assert!(!is_safe_target_file_path(Path::new(r"C:\Windows.\notepad.exe")));
-    assert!(!is_safe_target_file_path(Path::new(r"C:\Program Files .\app\bin.dll")));
+    assert!(!is_safe_target_file_path(Path::new(
+        r"C:\Windows.\notepad.exe"
+    )));
+    assert!(!is_safe_target_file_path(Path::new(
+        r"C:\Program Files .\app\bin.dll"
+    )));
 
     // Bracketed IPv6 loopback and ipv6-literal.net UNC paths must be rejected.
-    assert!(!is_safe_force_uninstall_dir(Path::new(r"\\[::1]\share\folder")));
-    assert!(!is_safe_target_file_path(Path::new(r"\\[::1]\share\file.txt")));
+    assert!(!is_safe_force_uninstall_dir(Path::new(
+        r"\\[::1]\share\folder"
+    )));
+    assert!(!is_safe_target_file_path(Path::new(
+        r"\\[::1]\share\file.txt"
+    )));
     assert!(!is_safe_target_file_path(Path::new(
         r"\\fe80--1.ipv6-literal.net\share\file.txt"
     )));
@@ -2862,16 +3033,17 @@ fn p1_6_tool_scans_respect_atomic_bool_cancellation() {
 
     let cancelled = AtomicBool::new(true);
     let dup = scan_duplicates_in_roots_cancellable(&[dir.path().to_path_buf()], Some(&cancelled));
-    assert!(dup.groups.is_empty(), "pre-cancelled duplicate scan should return no groups");
-
-    let large = walk_large_files_cancellable(
-        &[dir.path().to_path_buf()],
-        1024,
-        4,
-        1000,
-        Some(&cancelled),
+    assert!(
+        dup.groups.is_empty(),
+        "pre-cancelled duplicate scan should return no groups"
     );
-    assert!(large.items.is_empty(), "pre-cancelled large-file scan should return no items");
+
+    let large =
+        walk_large_files_cancellable(&[dir.path().to_path_buf()], 1024, 4, 1000, Some(&cancelled));
+    assert!(
+        large.items.is_empty(),
+        "pre-cancelled large-file scan should return no items"
+    );
 }
 
 // ── Audit Remediation Regression Tests (P0-1..P0-15, P1-*, P2-*) ────────────
@@ -2891,7 +3063,10 @@ async fn audit_p0_1_remove_uninstall_registry_key_rejects_nul_and_empty_backup()
     assert!(!is_valid_uninstall_key_id(r"Foo\Bar"));
     assert!(is_valid_uninstall_key_id("MySafeApp_1.0"));
 
-    assert!(!can_proceed_with_uninstall_key_removal("\0x", &["HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\x".into()]));
+    assert!(!can_proceed_with_uninstall_key_removal(
+        "\0x",
+        &["HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\x".into()]
+    ));
     assert!(!can_proceed_with_uninstall_key_removal("MyApp", &[]));
 
     assert!(!remove_uninstall_registry_key("\0x", "hkcu_64", "").await);
@@ -2937,12 +3112,24 @@ fn audit_p1_9_p2_9_browser_launcher_trailing_dot_and_unc_reparse() {
     ));
 
     // Trailing-dot launcher bypasses must be blocked.
-    assert!(is_protected_launcher_path(Path::new(r"C:\Program Files (x86)\Steam."), "MyGame", "Steam App 730"));
-    assert!(is_protected_launcher_path(Path::new(r"C:\Program Files (x86)\Steam\steam.exe."), "MyGame", "Steam App 730"));
+    assert!(is_protected_launcher_path(
+        Path::new(r"C:\Program Files (x86)\Steam."),
+        "MyGame",
+        "Steam App 730"
+    ));
+    assert!(is_protected_launcher_path(
+        Path::new(r"C:\Program Files (x86)\Steam\steam.exe."),
+        "MyGame",
+        "Steam App 730"
+    ));
 
     // UNC root skipping must stop cleanly at \\server\share without error/false positive.
-    assert!(!has_reparse_ancestor(Path::new(r"\\nonexistent-server\share\sub")));
-    assert!(!has_reparse_ancestor(Path::new(r"\\?\UNC\nonexistent-server\share\sub")));
+    assert!(!has_reparse_ancestor(Path::new(
+        r"\\nonexistent-server\share\sub"
+    )));
+    assert!(!has_reparse_ancestor(Path::new(
+        r"\\?\UNC\nonexistent-server\share\sub"
+    )));
 }
 
 #[test]
@@ -2966,7 +3153,9 @@ fn audit_p2_5_safe_force_uninstall_dir_and_critical_files() {
             "expected force uninstall dir to be blocked: {blocked}"
         );
     }
-    assert!(is_safe_force_uninstall_dir(Path::new(r"C:\Program Files\SomeRandomApp")));
+    assert!(is_safe_force_uninstall_dir(Path::new(
+        r"C:\Program Files\SomeRandomApp"
+    )));
 
     for blocked_file in [
         r"C:\Users\Alice\NTUSER.DAT",
@@ -2981,7 +3170,9 @@ fn audit_p2_5_safe_force_uninstall_dir_and_critical_files() {
             "expected critical/UNC file to be blocked: {blocked_file}"
         );
     }
-    assert!(is_safe_target_file_path(Path::new(r"C:\Temp\SweeperTest\file.tmp")));
+    assert!(is_safe_target_file_path(Path::new(
+        r"C:\Temp\SweeperTest\file.tmp"
+    )));
 }
 
 #[test]
@@ -3001,7 +3192,10 @@ fn audit_p0_7_p1_10_leftover_desktop_review_and_short_runtime_tokens() {
     // 3-char / common runtime tokens (Git, OBS, Python) must not be auto-selected on FS.
     for tok in ["Git", "OBS", "Arc", "Box", "Python", "Java", "NodeJS"] {
         let tag = classify_fs_match_tag(tok, true, false);
-        assert_eq!(tag, "review", "token {tok} must be downgraded to review on FS");
+        assert_eq!(
+            tag, "review",
+            "token {tok} must be downgraded to review on FS"
+        );
         let (_, _, selected) = score_candidate(tag, LeftoverScanLevel::Moderate);
         assert!(!selected, "token {tok} must not be selected by default");
     }
@@ -3009,7 +3203,10 @@ fn audit_p0_7_p1_10_leftover_desktop_review_and_short_runtime_tokens() {
     // Registry exact_appdata requires len >= 4 and non-runtime token.
     assert_ne!(classify_registry_software_tag("Git", true), "exact_appdata");
     assert_ne!(classify_registry_software_tag("OBS", true), "exact_appdata");
-    assert_eq!(classify_registry_software_tag("MyCustomApp", true), "exact_appdata");
+    assert_eq!(
+        classify_registry_software_tag("MyCustomApp", true),
+        "exact_appdata"
+    );
 }
 
 #[tokio::test]
@@ -3025,16 +3222,27 @@ async fn audit_p0_8_assert_safe_junk_target_file_allows_confined_and_blocks_esca
     std::fs::write(&outside_file, b"keep").unwrap();
 
     let res_ok = assert_safe_junk_target_file(root.path(), &ok_file).await;
-    assert!(res_ok.is_ok(), "confined junk file should be allowed: {res_ok:?}");
+    assert!(
+        res_ok.is_ok(),
+        "confined junk file should be allowed: {res_ok:?}"
+    );
 
-    assert!(assert_safe_junk_target_file(root.path(), &outside_file).await.is_err());
-    assert!(assert_safe_junk_target_file(root.path(), &root.path().join("..\\outside.tmp")).await.is_err());
+    assert!(assert_safe_junk_target_file(root.path(), &outside_file)
+        .await
+        .is_err());
+    assert!(
+        assert_safe_junk_target_file(root.path(), &root.path().join("..\\outside.tmp"))
+            .await
+            .is_err()
+    );
 
     let browser_dir = root.path().join("User Data").join("Default");
     std::fs::create_dir_all(&browser_dir).unwrap();
     let bookmarks = browser_dir.join("Bookmarks");
     std::fs::write(&bookmarks, b"{}").unwrap();
-    assert!(assert_safe_junk_target_file(root.path(), &bookmarks).await.is_err());
+    assert!(assert_safe_junk_target_file(root.path(), &bookmarks)
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -3096,7 +3304,12 @@ fn audit_p0_11_p2_7_updater_sha256_manifest_and_filename_ext() {
         Some(good_hash)
     );
     assert!(verify_sha256_manifest(&manifest, "SweeperWin_1.0.0_x64-setup.exe", good_hash).is_ok());
-    assert!(verify_sha256_manifest(&manifest, "SweeperWin_1.0.0_x64-setup.exe", &good_hash.to_uppercase()).is_ok());
+    assert!(verify_sha256_manifest(
+        &manifest,
+        "SweeperWin_1.0.0_x64-setup.exe",
+        &good_hash.to_uppercase()
+    )
+    .is_ok());
     assert!(verify_sha256_manifest(&manifest, "SweeperWin_1.0.0_x64-setup.exe", bad_hash).is_err());
     assert!(verify_sha256_manifest(&manifest, "missing.exe", good_hash).is_err());
     assert!(verify_sha256_manifest("", "SweeperWin_1.0.0_x64-setup.exe", good_hash).is_err());
@@ -3104,7 +3317,10 @@ fn audit_p0_11_p2_7_updater_sha256_manifest_and_filename_ext() {
     let long_name = format!("{}.exe", "a".repeat(100));
     let sanitized = sanitize_single_file_name(&long_name, "fallback.exe");
     assert!(sanitized.len() <= 80);
-    assert!(sanitized.ends_with(".exe"), "extension must be preserved: {sanitized}");
+    assert!(
+        sanitized.ends_with(".exe"),
+        "extension must be preserved: {sanitized}"
+    );
 }
 
 #[cfg(windows)]
@@ -3116,7 +3332,9 @@ fn audit_p1_6_resolve_system_binary_path_32bit_syswow64() {
     if expected.is_file() {
         let resolved = resolve_system_binary_path(r"C:\Windows\System32\rundll32.exe", "32-bit");
         assert!(
-            resolved.to_ascii_lowercase().contains(r"\syswow64\rundll32.exe"),
+            resolved
+                .to_ascii_lowercase()
+                .contains(r"\syswow64\rundll32.exe"),
             "expected SysWOW64 redirect for 32-bit host, got {resolved}"
         );
     }
@@ -3146,7 +3364,9 @@ fn audit_p1_4_p2_4_normalize_reg_key_and_utf16le_turkish_roundtrip() {
     let decoded = decode_reg_file_bytes(&encoded);
     assert_eq!(decoded, sample);
     assert!(reg_text_contains_hklm(&decoded));
-    assert!(!reg_text_contains_hklm("[HKEY_CURRENT_USER\\Software\\OnlyUser]"));
+    assert!(!reg_text_contains_hklm(
+        "[HKEY_CURRENT_USER\\Software\\OnlyUser]"
+    ));
 }
 
 #[cfg(windows)]
@@ -3177,11 +3397,17 @@ async fn audit_p1_12_shred_file_secure_refuses_locked_file_without_truncating() 
         None,
     )
     .await;
-    assert!(!res.success, "shredding a file held open by another handle must fail");
+    assert!(
+        !res.success,
+        "shredding a file held open by another handle must fail"
+    );
     drop(holder);
 
     let after = std::fs::read(&target).unwrap();
-    assert_eq!(after, original, "locked file must remain untouched and non-truncated");
+    assert_eq!(
+        after, original,
+        "locked file must remain untouched and non-truncated"
+    );
 }
 
 #[cfg(windows)]
@@ -3215,12 +3441,18 @@ async fn audit_p1_13_shred_directory_secure_keeps_original_name_on_locked_child(
     drop(holder);
 
     assert!(results.iter().any(|r| !r.success));
-    assert!(sub.exists(), "directory with locked file must retain its original name");
+    assert!(
+        sub.exists(),
+        "directory with locked file must retain its original name"
+    );
     let has_shred_leftover = std::fs::read_dir(parent.path())
         .unwrap()
         .flatten()
         .any(|e| e.file_name().to_string_lossy().ends_with(".shred"));
-    assert!(!has_shred_leftover, "directory must not be left renamed as *.shred");
+    assert!(
+        !has_shred_leftover,
+        "directory must not be left renamed as *.shred"
+    );
 }
 
 #[test]
@@ -3229,7 +3461,9 @@ fn audit_p1_7_epic_online_services_keeps_launcher_protection_active() {
 
     assert_eq!(is_target_itself_launcher("Epic Online Services", ""), None);
     assert!(is_protected_launcher_path(
-        Path::new(r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"),
+        Path::new(
+            r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"
+        ),
         "Epic Online Services",
         ""
     ));
@@ -3244,7 +3478,10 @@ async fn audit_p1_27_config_json_non_utf8_recovers_cleanly() {
     std::fs::write(&cfg, [0xFFu8, 0xFE, 0x80, 0x00, 0xC3]).unwrap();
 
     let store = AppStore::new(cfg);
-    let state = store.load_state().await.expect("invalid UTF-8 config.json must recover");
+    let state = store
+        .load_state()
+        .await
+        .expect("invalid UTF-8 config.json must recover");
     assert_eq!(state.updater.github_owner, "rradaa");
     assert_eq!(state.updater.github_repo, "SweeperWin");
 
@@ -3289,7 +3526,9 @@ fn audit_p1_15_negative_4k_5k_monitor_bounds_preserved() {
         ..AppSettings::default()
     };
     let clean = sanitize_settings(s);
-    let b = clean.window_bounds.expect("negative 5K monitor coordinates must be preserved");
+    let b = clean
+        .window_bounds
+        .expect("negative 5K monitor coordinates must be preserved");
     assert_eq!(b.x, -5120);
     assert_eq!(b.y, -1440);
 }
@@ -3340,7 +3579,10 @@ fn m5_1_tst_01_updater_sha256sums_encodings_malformed_and_rate_limit() {
 
     // 1. Plain UTF-8
     let plain = decode_sha256sums_bytes(manifest_text.as_bytes()).unwrap();
-    assert_eq!(parse_sha256sums_for_asset(&plain, asset).as_deref(), Some(digest));
+    assert_eq!(
+        parse_sha256sums_for_asset(&plain, asset).as_deref(),
+        Some(digest)
+    );
 
     // 2. UTF-8 BOM (0xEF 0xBB 0xBF)
     let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
@@ -3445,7 +3687,10 @@ fn m5_1_tst_01_system32_resolution_and_bridge_security() {
         "explorer.exe",
     ] {
         let resolved = resolve_system32_binary(bin);
-        assert!(resolved.is_absolute(), "{bin} must resolve to an absolute path: {resolved:?}");
+        assert!(
+            resolved.is_absolute(),
+            "{bin} must resolve to an absolute path: {resolved:?}"
+        );
         #[cfg(windows)]
         {
             assert!(resolved.is_file(), "{bin} must exist on disk: {resolved:?}");
@@ -3460,8 +3705,14 @@ fn m5_1_tst_01_system32_resolution_and_bridge_security() {
     assert!(!resolve_system32_binary("../cmd.exe").exists());
 
     // programs::resolve_system_binary_path
-    assert_eq!(resolve_system_binary_path("./cmd.exe", "64-bit"), "./cmd.exe");
-    assert_eq!(resolve_system_binary_path("custom_cwd_tool.exe", "64-bit"), "custom_cwd_tool.exe");
+    assert_eq!(
+        resolve_system_binary_path("./cmd.exe", "64-bit"),
+        "./cmd.exe"
+    );
+    assert_eq!(
+        resolve_system_binary_path("custom_cwd_tool.exe", "64-bit"),
+        "custom_cwd_tool.exe"
+    );
     #[cfg(windows)]
     {
         for sys_bin in ["cmd.exe", "powershell.exe"] {
@@ -3480,7 +3731,9 @@ fn m5_1_tst_01_system32_resolution_and_bridge_security() {
     assert!(is_allowed_bridge_executable("reg.exe"));
     assert!(is_allowed_bridge_executable("taskkill.exe"));
     assert!(!is_allowed_bridge_executable("cmd.exe"));
-    assert!(!is_allowed_bridge_executable(r"C:\Windows\System32\reg.exe"));
+    assert!(!is_allowed_bridge_executable(
+        r"C:\Windows\System32\reg.exe"
+    ));
     assert!(!is_allowed_bridge_executable("../reg.exe"));
 
     // bridge::validate_bridge_path
@@ -3550,15 +3803,14 @@ async fn m5_1_tst_01_exclusive_temp_reparse_and_special_char_paths() {
         r"C:\Users\O'Connor & Sons %TEMP% İ\App\".into(),
         "/S".into(),
     ]);
-    assert_eq!(
-        formatted,
-        r#""C:\Users\O'Connor & Sons %TEMP% İ\App\\" /S"#
-    );
+    assert_eq!(formatted, r#""C:\Users\O'Connor & Sons %TEMP% İ\App\\" /S"#);
 
     // scan_directory_stream + shred_file_secure on real special-char subdir
     let junk_name = "test & ' % İ Ş Ğ.tmp";
     let junk_file = special_dir.join(junk_name);
-    tokio::fs::write(&junk_file, vec![0x5Au8; 2048]).await.unwrap();
+    tokio::fs::write(&junk_file, vec![0x5Au8; 2048])
+        .await
+        .unwrap();
 
     let scan = scan_directory_stream(
         &special_dir,
@@ -3585,7 +3837,11 @@ async fn m5_1_tst_01_exclusive_temp_reparse_and_special_char_paths() {
         None,
     )
     .await;
-    assert!(shred.success, "shred failed on special-char path: {:?}", shred.error);
+    assert!(
+        shred.success,
+        "shred failed on special-char path: {:?}",
+        shred.error
+    );
     assert!(!junk_file.exists());
 }
 
@@ -3733,7 +3989,8 @@ async fn m5_1_tst_01_reports_local_buckets_paging_and_store_clear_tolerant() {
     assert_eq!(tokio::fs::read_to_string(&hist).await.unwrap().trim(), "[]");
 
     // parse_tolerant_json_array keeps valid items alongside corrupt objects
-    let raw = serde_json::json!([reports[0], {"id": "corrupt", "totalBytesFreed": "bad"}]).to_string();
+    let raw =
+        serde_json::json!([reports[0], {"id": "corrupt", "totalBytesFreed": "bad"}]).to_string();
     let parsed: Vec<CleanupReport> = parse_tolerant_json_array(&raw, "m5_1_test").unwrap();
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].id, "rep_older");
@@ -3839,9 +4096,12 @@ async fn m5_1_tst_01_backup_delete_preview_prune_and_vss_classification() {
     // delete_snapshot removes .reg file and metadata
     delete_snapshot("bkp_extra").await.unwrap();
     assert!(!extra_path.exists());
-    let after_del: Vec<BackupSnapshot> =
-        serde_json::from_slice(&tokio::fs::read(backups_dir.join("backups.json")).await.unwrap())
-            .unwrap();
+    let after_del: Vec<BackupSnapshot> = serde_json::from_slice(
+        &tokio::fs::read(backups_dir.join("backups.json"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert!(!after_del.iter().any(|s| s.id == "bkp_extra"));
 
     // prune_snapshots_in_dir preserves kind == "system" against .reg max_count = 1
@@ -3858,10 +4118,7 @@ async fn m5_1_tst_01_backup_delete_preview_prune_and_vss_classification() {
     assert_eq!(removed_zero, 1);
     assert!(!utf16_path.exists());
     assert!(prune_list.iter().any(|s| s.id == "bkp_sys1"));
-    assert_eq!(
-        prune_list.iter().filter(|s| s.kind != "system").count(),
-        0
-    );
+    assert_eq!(prune_list.iter().filter(|s| s.kind != "system").count(), 0);
 
     // prune_old_backups(0, ...) clears all snapshots and leaves no .reg files
     tokio::fs::write(&utf8_path, reg_content.as_bytes())
@@ -4050,8 +4307,15 @@ async fn m5_1_tst_01_tools_hardlinks_telemetry_and_background_daemon() {
     daemon.tick_with_inputs(wake_now, Some(600)).await.unwrap();
 
     let s_after_t2 = store.load_state().await.unwrap();
-    let idle_after = s_after_t2.schedules.iter().find(|s| s.id == "idle_1").unwrap();
-    assert!(idle_after.last_run_at.is_none(), "OnIdle must be deferred on wake jump");
+    let idle_after = s_after_t2
+        .schedules
+        .iter()
+        .find(|s| s.id == "idle_1")
+        .unwrap();
+    assert!(
+        idle_after.last_run_at.is_none(),
+        "OnIdle must be deferred on wake jump"
+    );
     assert_eq!(
         s_after_t2.reports.len(),
         1,
@@ -4073,7 +4337,6 @@ fn m5_1_tst_01_cli_parser_strict_rejection_on_trailing_flags() {
         assert_eq!(err.error_code, 87, "expected error_code 87 for {bad_cmd}");
     }
 }
-
 
 #[test]
 fn nested_leftovers_are_bounded_and_require_review() {

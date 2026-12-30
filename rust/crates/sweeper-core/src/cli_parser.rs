@@ -203,12 +203,9 @@ pub fn parse_cli_tokens(tokens: &[String]) -> Result<ParsedCliCommand, CliParseE
     };
 
     let args = &tokens[1..];
-    let has_help = args.iter().any(|a| {
-        matches!(
-            a.to_lowercase().as_str(),
-            "/?" | "/help" | "-h" | "--help"
-        )
-    });
+    let has_help = args
+        .iter()
+        .any(|a| matches!(a.to_lowercase().as_str(), "/?" | "/help" | "-h" | "--help"));
 
     if binary == CliBinaryName::XCmd {
         if has_help {
@@ -342,7 +339,9 @@ pub fn parse_cli_tokens(tokens: &[String]) -> Result<ParsedCliCommand, CliParseE
                             format!(
                                 r#"Invalid /path value "{raw_path}": trailing backslash "\" is strictly forbidden by XUninPro CLI syntax."#
                             ),
-                            format!(r#"Remove the trailing backslash and retry with: /path "{suggested}""#),
+                            format!(
+                                r#"Remove the trailing backslash and retry with: /path "{suggested}""#
+                            ),
                         ));
                     }
                     install_path = Some(raw_path.clone());
@@ -511,9 +510,7 @@ pub fn parse_cli_tokens(tokens: &[String]) -> Result<ParsedCliCommand, CliParseE
             }
             return Err(CliParseError::new(
                 87,
-                format!(
-                    r#"Unrecognized /wa parameter: "{arg}". Usage: XUninPro /wa "App1;App2""#
-                ),
+                format!(r#"Unrecognized /wa parameter: "{arg}". Usage: XUninPro /wa "App1;App2""#),
             ));
         }
         let app_names = split_semicolon_list(raw_list);

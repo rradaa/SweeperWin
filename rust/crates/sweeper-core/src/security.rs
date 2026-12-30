@@ -225,7 +225,10 @@ pub fn is_path_confined(base_dir: &Path, target_path: &Path) -> bool {
 }
 
 /// Returns the first root in `allowed_roots` that strictly confines `target_path`.
-pub fn find_confining_root<'a>(allowed_roots: &'a [PathBuf], target_path: &Path) -> Option<&'a Path> {
+pub fn find_confining_root<'a>(
+    allowed_roots: &'a [PathBuf],
+    target_path: &Path,
+) -> Option<&'a Path> {
     allowed_roots
         .iter()
         .find(|root| is_path_confined(root, target_path))
@@ -314,11 +317,7 @@ pub fn sanitize_single_file_name(raw_name: &str, fallback_name: &str) -> String 
         stripped.to_string()
     };
 
-    if truncated.is_empty()
-        || truncated == "."
-        || truncated == ".."
-        || truncated.contains("..")
-    {
+    if truncated.is_empty() || truncated == "." || truncated == ".." || truncated.contains("..") {
         return fallback_name.to_string();
     }
     truncated
@@ -580,8 +579,11 @@ pub async fn validate_and_canonicalize_destructive_path(
     }
 
     let real_str = effective_real.to_string_lossy().into_owned();
-    if crate::programs::is_protected_launcher_path(&effective_real, opts.target_name, opts.target_id)
-    {
+    if crate::programs::is_protected_launcher_path(
+        &effective_real,
+        opts.target_name,
+        opts.target_id,
+    ) {
         return Err(SweeperError::SecurityViolation(
             "Korumalı oyun başlatıcısı yolu reddedildi.".into(),
         ));
@@ -655,7 +657,8 @@ pub async fn assert_safe_junk_target_file(
     }
 
     let meta = tokio::fs::symlink_metadata(target_path).await?;
-    if meta.file_type().is_symlink() || crate::windows_system::is_path_reparse_or_offline(target_path)
+    if meta.file_type().is_symlink()
+        || crate::windows_system::is_path_reparse_or_offline(target_path)
     {
         return Err(SweeperError::SecurityViolation(
             "Symbolic links, junctions, and offline files are refused.".into(),
@@ -725,7 +728,8 @@ pub async fn assert_safe_regular_file(base_dir: &Path, target_path: &Path) -> Re
     }
 
     let meta = tokio::fs::symlink_metadata(target_path).await?;
-    if meta.file_type().is_symlink() || crate::windows_system::is_path_reparse_or_offline(target_path)
+    if meta.file_type().is_symlink()
+        || crate::windows_system::is_path_reparse_or_offline(target_path)
     {
         return Err(SweeperError::SecurityViolation(
             "Symbolic links are refused for security.".into(),
@@ -993,11 +997,22 @@ pub fn is_protected_registry_write_subkey(subkey: &str) -> bool {
 }
 
 /// Component-boundary relationship between two normalized paths (`App` never matches `App2`).
-pub fn paths_share_component_boundary(parent: &Path, candidate: &Path, case_sensitive: bool) -> bool {
-    let norm_p = normalize_lexical(parent).to_string_lossy().replace('/', "\\");
-    let norm_c = normalize_lexical(candidate).to_string_lossy().replace('/', "\\");
+pub fn paths_share_component_boundary(
+    parent: &Path,
+    candidate: &Path,
+    case_sensitive: bool,
+) -> bool {
+    let norm_p = normalize_lexical(parent)
+        .to_string_lossy()
+        .replace('/', "\\");
+    let norm_c = normalize_lexical(candidate)
+        .to_string_lossy()
+        .replace('/', "\\");
     let (p, c) = if case_sensitive {
-        (norm_p.trim_end_matches('\\').to_string(), norm_c.trim_end_matches('\\').to_string())
+        (
+            norm_p.trim_end_matches('\\').to_string(),
+            norm_c.trim_end_matches('\\').to_string(),
+        )
     } else {
         (
             norm_p.trim_end_matches('\\').to_ascii_lowercase(),

@@ -418,11 +418,7 @@ impl RegistryTx for MockTx {
         Ok(())
     }
 
-    fn set_security_descriptor(
-        &mut self,
-        key: &RegKeyId,
-        sd: &[u8],
-    ) -> Result<(), RegistryError> {
+    fn set_security_descriptor(&mut self, key: &RegKeyId, sd: &[u8]) -> Result<(), RegistryError> {
         if let Some(err) = self.staging.fail_set_sd_with.clone() {
             return Err(err);
         }
@@ -476,9 +472,7 @@ impl BackupStorage for MockStorage {
             .packages
             .lock()
             .map_err(|_| RegistryError::Io(None, "lock".into()))?;
-        map.get(backup_id)
-            .cloned()
-            .ok_or(RegistryError::NotFound)
+        map.get(backup_id).cloned().ok_or(RegistryError::NotFound)
     }
 
     fn append_journal(&self, line: &str) -> Result<(), RegistryError> {
@@ -547,7 +541,10 @@ fn make_cfg() -> WalkConfig {
 fn guid_and_msi_packed_roundtrip() {
     let raw = "{12345678-9abc-def0-1234-56789abcdef0}";
     let norm = normalize_guid(raw);
-    assert_eq!(norm.as_deref(), Some("12345678-9abc-def0-1234-56789abcdef0"));
+    assert_eq!(
+        norm.as_deref(),
+        Some("12345678-9abc-def0-1234-56789abcdef0")
+    );
     if let Some(n) = norm {
         let packed = encode_msi_packed_guid(&n);
         assert!(packed.is_some());
@@ -562,19 +559,40 @@ fn guid_and_msi_packed_roundtrip() {
     let mut targets = HashSet::new();
     if let Some(g) = decode_binary_guid(&bin_bytes) {
         targets.insert(g.clone());
-        let found = find_guid_in_binary_chunked(&[0x00, 0xFF, 0x78, 0x56, 0x34, 0x12, 0xbc, 0x9a, 0xf0, 0xde, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0xAA], &targets);
+        let found = find_guid_in_binary_chunked(
+            &[
+                0x00, 0xFF, 0x78, 0x56, 0x34, 0x12, 0xbc, 0x9a, 0xf0, 0xde, 0x12, 0x34, 0x56, 0x78,
+                0x9a, 0xbc, 0xde, 0xf0, 0xAA,
+            ],
+            &targets,
+        );
         assert_eq!(found, vec![g]);
     }
 }
 
 #[test]
 fn command_parser_and_boundary_matching_reject_false_positives() {
-    assert!(parse_windows_command(r#"cmd.exe /c "C:\Program Files\App\app.exe""#).is_some_and(|p| p.is_carrier));
-    assert!(parse_windows_command(r#""C:\Program Files\App\app.exe" --silent"#).is_some_and(|p| !p.is_carrier));
+    assert!(
+        parse_windows_command(r#"cmd.exe /c "C:\Program Files\App\app.exe""#)
+            .is_some_and(|p| p.is_carrier)
+    );
+    assert!(
+        parse_windows_command(r#""C:\Program Files\App\app.exe" --silent"#)
+            .is_some_and(|p| !p.is_carrier)
+    );
     assert!(parse_windows_command(r"C:\PROGRA~1\App\app.exe").is_none());
-    assert!(path_matches_boundary(r"C:\Program Files\App", r"C:\Program Files\App\bin\x.exe"));
-    assert!(!path_matches_boundary(r"C:\Program Files\App", r"C:\Program Files\App2\x.exe"));
-    assert!(!path_matches_boundary(r"C:\Program Files\App", r"C:\Program Files\App.old\x.exe"));
+    assert!(path_matches_boundary(
+        r"C:\Program Files\App",
+        r"C:\Program Files\App\bin\x.exe"
+    ));
+    assert!(!path_matches_boundary(
+        r"C:\Program Files\App",
+        r"C:\Program Files\App2\x.exe"
+    ));
+    assert!(!path_matches_boundary(
+        r"C:\Program Files\App",
+        r"C:\Program Files\App.old\x.exe"
+    ));
     assert!(matches_boundary_token("AcmeApp::Prefs", "AcmeApp"));
     assert!(!matches_boundary_token("AcmeApp2", "AcmeApp"));
 }
@@ -596,9 +614,36 @@ fn multi_sz_and_corrupt_utf16_handling() {
 #[test]
 fn evidence_scoring_caps_and_deduplicates_families() {
     let ev_weak = vec![
-        make_evidence("exact_name", RegistryEvidenceField::KeyName, "a", "r", vec![], PTS_EXACT_PRODUCT_NAME, "x", true),
-        make_evidence("publisher", RegistryEvidenceField::KeyName, "b", "r", vec![], PTS_PUBLISHER, "x", true),
-        make_evidence("boundary_token", RegistryEvidenceField::KeyName, "c", "r", vec![], PTS_BOUNDARY_TOKEN, "x", false),
+        make_evidence(
+            "exact_name",
+            RegistryEvidenceField::KeyName,
+            "a",
+            "r",
+            vec![],
+            PTS_EXACT_PRODUCT_NAME,
+            "x",
+            true,
+        ),
+        make_evidence(
+            "publisher",
+            RegistryEvidenceField::KeyName,
+            "b",
+            "r",
+            vec![],
+            PTS_PUBLISHER,
+            "x",
+            true,
+        ),
+        make_evidence(
+            "boundary_token",
+            RegistryEvidenceField::KeyName,
+            "c",
+            "r",
+            vec![],
+            PTS_BOUNDARY_TOKEN,
+            "x",
+            false,
+        ),
     ];
     let (score_w, conf_w, _, has_d) = score_registry_evidence(&ev_weak);
     assert!(score_w <= 59);
@@ -606,9 +651,36 @@ fn evidence_scoring_caps_and_deduplicates_families() {
     assert!(!has_d);
 
     let ev_dup = vec![
-        make_evidence("direct_exe", RegistryEvidenceField::ValueData, "a", "r", vec![], PTS_DIRECT_VERIFIED, "x", true),
-        make_evidence("direct_exe", RegistryEvidenceField::ValueName, "b", "r", vec![], PTS_DIRECT_VERIFIED, "x", true),
-        make_evidence("install_root", RegistryEvidenceField::ValueData, "c", "r", vec![], PTS_EXCLUSIVE_INSTALL_ROOT, "x", true),
+        make_evidence(
+            "direct_exe",
+            RegistryEvidenceField::ValueData,
+            "a",
+            "r",
+            vec![],
+            PTS_DIRECT_VERIFIED,
+            "x",
+            true,
+        ),
+        make_evidence(
+            "direct_exe",
+            RegistryEvidenceField::ValueName,
+            "b",
+            "r",
+            vec![],
+            PTS_DIRECT_VERIFIED,
+            "x",
+            true,
+        ),
+        make_evidence(
+            "install_root",
+            RegistryEvidenceField::ValueData,
+            "c",
+            "r",
+            vec![],
+            PTS_EXCLUSIVE_INSTALL_ROOT,
+            "x",
+            true,
+        ),
     ];
     let (score_d, conf_d, fams, has_d2) = score_registry_evidence(&ev_dup);
     assert_eq!(score_d, 100);
@@ -627,7 +699,9 @@ fn correlation_graph_handles_cycles_and_shared_nodes() {
     g.mark_shared("shared-vc");
     g.add_edge("shared-vc", "used_by", "prod-b", true);
 
-    let resolved = g.resolve(&["prod-a".to_string()], &AtomicBool::new(false)).unwrap_or_default();
+    let resolved = g
+        .resolve(&["prod-a".to_string()], &AtomicBool::new(false))
+        .unwrap_or_default();
     assert!(resolved.contains_key("clsid-1"));
     assert!(!resolved.contains_key("prod-b"));
 }
@@ -668,7 +742,12 @@ fn policy_matrix_enforces_run_value_only_and_protects_system_branches() {
     };
 
     // Named value on Run -> DeleteValue allowed
-    let d1 = evaluate_registry_policy(&run_key, Some("AcmeApp"), RegistryOperation::DeleteValue, &ctx);
+    let d1 = evaluate_registry_policy(
+        &run_key,
+        Some("AcmeApp"),
+        RegistryOperation::DeleteValue,
+        &ctx,
+    );
     assert!(d1.selectable && d1.operation == RegistryOperation::DeleteValue);
     // Default value on Run -> denied
     let d2 = evaluate_registry_policy(&run_key, Some(""), RegistryOperation::DeleteValue, &ctx);
@@ -701,9 +780,18 @@ fn deep_walk_finds_deep_nested_keys_and_marks_denied_partial() {
         deep_sub.push_str(&format!(r"\Level{i}"));
     }
     let deep_key = sample_key(Hive::Hklm, View::Shared, AccessView::Native, &deep_sub);
-    let denied_key = sample_key(Hive::Hklm, View::Shared, AccessView::Native, r"SOFTWARE\LockedBranch");
+    let denied_key = sample_key(
+        Hive::Hklm,
+        View::Shared,
+        AccessView::Native,
+        r"SOFTWARE\LockedBranch",
+    );
     if let Ok(mut s) = backend.0.lock() {
-        s.set_sz(&deep_key, "Launch", r#""C:\Program Files\AcmeApp\acme.exe""#);
+        s.set_sz(
+            &deep_key,
+            "Launch",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
         let d = s.ensure_key(&denied_key);
         d.access_denied = true;
     }
@@ -732,8 +820,16 @@ fn shared_run_value_delete_and_restore_preserves_siblings() {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
     );
     if let Ok(mut s) = backend.0.lock() {
-        s.set_sz(&run_key, "AcmeApp", r#""C:\Program Files\AcmeApp\acme.exe""#);
-        s.set_sz(&run_key, "OtherApp", r#""C:\Program Files\Other\other.exe""#);
+        s.set_sz(
+            &run_key,
+            "AcmeApp",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
+        s.set_sz(
+            &run_key,
+            "OtherApp",
+            r#""C:\Program Files\Other\other.exe""#,
+        );
         s.set_sz(&run_key, "", "default-keep");
     }
     let raw = backend.read_value(&run_key, "AcmeApp");
@@ -750,8 +846,26 @@ fn shared_run_value_delete_and_restore_preserves_siblings() {
             value: Some("AcmeApp".to_string()),
         },
         evidence: vec![
-            make_evidence("direct_exe", RegistryEvidenceField::ValueData, "a", "r", vec![], 65, "ok", true),
-            make_evidence("install_root", RegistryEvidenceField::ValueData, "b", "r", vec![], 35, "ok", true),
+            make_evidence(
+                "direct_exe",
+                RegistryEvidenceField::ValueData,
+                "a",
+                "r",
+                vec![],
+                65,
+                "ok",
+                true,
+            ),
+            make_evidence(
+                "install_root",
+                RegistryEvidenceField::ValueData,
+                "b",
+                "r",
+                vec![],
+                35,
+                "ok",
+                true,
+            ),
         ],
         risks: vec![],
         score: 100,
@@ -791,16 +905,31 @@ fn shared_run_value_delete_and_restore_preserves_siblings() {
     );
     let cancel = AtomicBool::new(false);
     let tracker = RegistryProgressTracker::new("j1", Arc::new(AtomicBool::new(false)));
-    let exec = execute_registry_plan(&backend, &storage, &plan, &["item-1".into()], false, &tracker, &cancel);
+    let exec = execute_registry_plan(
+        &backend,
+        &storage,
+        &plan,
+        &["item-1".into()],
+        false,
+        &tracker,
+        &cancel,
+    );
     assert!(!exec.backup_aborted);
     assert_eq!(exec.verified_removed_count, 1);
-    assert!(matches!(backend.read_value(&run_key, "AcmeApp"), Err(RegistryError::NotFound)));
+    assert!(matches!(
+        backend.read_value(&run_key, "AcmeApp"),
+        Err(RegistryError::NotFound)
+    ));
     assert!(backend.read_value(&run_key, "OtherApp").is_ok());
     assert!(backend.read_value(&run_key, "").is_ok());
 
     // Mutate neighbor before restore; restore must NOT touch neighbor.
     if let Ok(mut s) = backend.0.lock() {
-        s.set_sz(&run_key, "OtherApp", r#""C:\Program Files\Other\updated.exe""#);
+        s.set_sz(
+            &run_key,
+            "OtherApp",
+            r#""C:\Program Files\Other\updated.exe""#,
+        );
     }
     if let Some(bkp_id) = exec.backup_id {
         let rres = restore_registry_backup(&backend, &storage, &bkp_id, &tracker, &cancel);
@@ -810,7 +939,10 @@ fn shared_run_value_delete_and_restore_preserves_siblings() {
         // Neighbor keeps updated value!
         if let Ok(other) = backend.read_value(&run_key, "OtherApp") {
             let strs = decode_utf16_strings(other.reg_type, &other.bytes).unwrap_or_default();
-            assert_eq!(strs.first().map(String::as_str), Some(r#""C:\Program Files\Other\updated.exe""#));
+            assert_eq!(
+                strs.first().map(String::as_str),
+                Some(r#""C:\Program Files\Other\updated.exe""#)
+            );
         }
     }
 }
@@ -819,9 +951,24 @@ fn shared_run_value_delete_and_restore_preserves_siblings() {
 fn tree_delete_and_restore_three_levels_with_empty_subkey() {
     let backend = MockBackend::new(false);
     let storage = MockStorage::default();
-    let root = sample_key(Hive::Hkcu, View::Shared, AccessView::Native, r"SOFTWARE\Acme Corp\AcmeApp");
-    let lvl1 = sample_key(Hive::Hkcu, View::Shared, AccessView::Native, r"SOFTWARE\Acme Corp\AcmeApp\Sub1");
-    let empty_leaf = sample_key(Hive::Hkcu, View::Shared, AccessView::Native, r"SOFTWARE\Acme Corp\AcmeApp\Sub1\Empty");
+    let root = sample_key(
+        Hive::Hkcu,
+        View::Shared,
+        AccessView::Native,
+        r"SOFTWARE\Acme Corp\AcmeApp",
+    );
+    let lvl1 = sample_key(
+        Hive::Hkcu,
+        View::Shared,
+        AccessView::Native,
+        r"SOFTWARE\Acme Corp\AcmeApp\Sub1",
+    );
+    let empty_leaf = sample_key(
+        Hive::Hkcu,
+        View::Shared,
+        AccessView::Native,
+        r"SOFTWARE\Acme Corp\AcmeApp\Sub1\Empty",
+    );
     if let Ok(mut s) = backend.0.lock() {
         s.set_sz(&root, "Version", "1.0");
         s.set_raw(&lvl1, "Flag", 4, 1u32.to_le_bytes().to_vec());
@@ -841,8 +988,26 @@ fn tree_delete_and_restore_three_levels_with_empty_subkey() {
             value: None,
         },
         evidence: vec![
-            make_evidence("direct_exe", RegistryEvidenceField::ValueData, "a", "r", vec![], 65, "ok", true),
-            make_evidence("install_root", RegistryEvidenceField::ValueData, "b", "r", vec![], 35, "ok", true),
+            make_evidence(
+                "direct_exe",
+                RegistryEvidenceField::ValueData,
+                "a",
+                "r",
+                vec![],
+                65,
+                "ok",
+                true,
+            ),
+            make_evidence(
+                "install_root",
+                RegistryEvidenceField::ValueData,
+                "b",
+                "r",
+                vec![],
+                35,
+                "ok",
+                true,
+            ),
         ],
         risks: vec![],
         score: 100,
@@ -861,8 +1026,14 @@ fn tree_delete_and_restore_three_levels_with_empty_subkey() {
         is_direct_single_program_command: false,
         ownership_scope_complete: true,
         product_root_verified: true,
-        known_rel_paths: ["sub1", "sub1\\empty"].into_iter().map(String::from).collect(),
-        known_value_names: ["version", "sub1::flag"].into_iter().map(String::from).collect(),
+        known_rel_paths: ["sub1", "sub1\\empty"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        known_value_names: ["version", "sub1::flag"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
     };
     let plan = build_registry_plan(
         "scan2".into(),
@@ -881,7 +1052,15 @@ fn tree_delete_and_restore_three_levels_with_empty_subkey() {
         vec![("tree-1".into(), finding)],
     );
     let tracker = RegistryProgressTracker::new("j2", Arc::new(AtomicBool::new(false)));
-    let exec = execute_registry_plan(&backend, &storage, &plan, &["tree-1".into()], false, &tracker, &cancel);
+    let exec = execute_registry_plan(
+        &backend,
+        &storage,
+        &plan,
+        &["tree-1".into()],
+        false,
+        &tracker,
+        &cancel,
+    );
     assert_eq!(exec.verified_removed_count, 1);
     assert!(matches!(backend.key_exists(&root), Ok(false)));
 
@@ -909,7 +1088,11 @@ fn backup_failure_and_unsupported_tx_perform_zero_writes() {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
     );
     if let Ok(mut s) = backend.0.lock() {
-        s.set_sz(&run_key, "AcmeApp", r#""C:\Program Files\AcmeApp\acme.exe""#);
+        s.set_sz(
+            &run_key,
+            "AcmeApp",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
     }
     let digest = match backend.read_value(&run_key, "AcmeApp") {
         Ok(r) => value_digest(r.reg_type, &r.bytes),
@@ -922,8 +1105,26 @@ fn backup_failure_and_unsupported_tx_perform_zero_writes() {
             value: Some("AcmeApp".into()),
         },
         evidence: vec![
-            make_evidence("direct_exe", RegistryEvidenceField::ValueData, "a", "r", vec![], 65, "ok", true),
-            make_evidence("install_root", RegistryEvidenceField::ValueData, "b", "r", vec![], 35, "ok", true),
+            make_evidence(
+                "direct_exe",
+                RegistryEvidenceField::ValueData,
+                "a",
+                "r",
+                vec![],
+                65,
+                "ok",
+                true,
+            ),
+            make_evidence(
+                "install_root",
+                RegistryEvidenceField::ValueData,
+                "b",
+                "r",
+                vec![],
+                35,
+                "ok",
+                true,
+            ),
         ],
         risks: vec![],
         score: 100,
@@ -963,7 +1164,15 @@ fn backup_failure_and_unsupported_tx_perform_zero_writes() {
     );
     let cancel = AtomicBool::new(false);
     let tracker = RegistryProgressTracker::new("j3", Arc::new(AtomicBool::new(false)));
-    let exec = execute_registry_plan(&backend, &storage, &plan, &["i1".into()], false, &tracker, &cancel);
+    let exec = execute_registry_plan(
+        &backend,
+        &storage,
+        &plan,
+        &["i1".into()],
+        false,
+        &tracker,
+        &cancel,
+    );
     assert!(exec.backup_aborted);
     assert_eq!(exec.verified_removed_count, 0);
     assert!(backend.read_value(&run_key, "AcmeApp").is_ok());
@@ -973,7 +1182,15 @@ fn backup_failure_and_unsupported_tx_perform_zero_writes() {
     if let Ok(mut s) = backend.0.lock() {
         s.tx_supported = false;
     }
-    let exec2 = execute_registry_plan(&backend, &storage, &plan, &["i1".into()], false, &tracker, &cancel);
+    let exec2 = execute_registry_plan(
+        &backend,
+        &storage,
+        &plan,
+        &["i1".into()],
+        false,
+        &tracker,
+        &cancel,
+    );
     assert!(!exec2.backup_aborted);
     assert_eq!(exec2.results[0].status, RegistryItemStatus::Unsupported);
     assert!(backend.read_value(&run_key, "AcmeApp").is_ok());
@@ -1008,7 +1225,11 @@ fn access_denied_maps_without_crash_and_preserves_item_id() {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
     );
     if let Ok(mut s) = backend.0.lock() {
-        s.set_sz(&run_key, "AcmeApp", r#""C:\Program Files\AcmeApp\acme.exe""#);
+        s.set_sz(
+            &run_key,
+            "AcmeApp",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
     }
     let digest = match backend.read_value(&run_key, "AcmeApp") {
         Ok(r) => value_digest(r.reg_type, &r.bytes),
@@ -1024,8 +1245,26 @@ fn access_denied_maps_without_crash_and_preserves_item_id() {
             value: Some("AcmeApp".into()),
         },
         evidence: vec![
-            make_evidence("direct_exe", RegistryEvidenceField::ValueData, "a", "r", vec![], 65, "ok", true),
-            make_evidence("install_root", RegistryEvidenceField::ValueData, "b", "r", vec![], 35, "ok", true),
+            make_evidence(
+                "direct_exe",
+                RegistryEvidenceField::ValueData,
+                "a",
+                "r",
+                vec![],
+                65,
+                "ok",
+                true,
+            ),
+            make_evidence(
+                "install_root",
+                RegistryEvidenceField::ValueData,
+                "b",
+                "r",
+                vec![],
+                35,
+                "ok",
+                true,
+            ),
         ],
         risks: vec![],
         score: 100,
@@ -1065,7 +1304,15 @@ fn access_denied_maps_without_crash_and_preserves_item_id() {
     );
     let cancel = AtomicBool::new(false);
     let tracker = RegistryProgressTracker::new("j4", Arc::new(AtomicBool::new(false)));
-    let exec = execute_registry_plan(&backend, &storage, &plan, &["denied-1".into()], false, &tracker, &cancel);
+    let exec = execute_registry_plan(
+        &backend,
+        &storage,
+        &plan,
+        &["denied-1".into()],
+        false,
+        &tracker,
+        &cancel,
+    );
     assert_eq!(exec.results.len(), 1);
     assert_eq!(exec.results[0].item_id, "denied-1");
     assert_eq!(exec.results[0].status, RegistryItemStatus::AccessDenied);
@@ -1117,8 +1364,26 @@ fn review1_shared_sibling_foreign_and_sensitive_trees_vetoed_with_zero_deletes()
                 value: None,
             },
             evidence: vec![
-                make_evidence("direct_exe", RegistryEvidenceField::ValueData, "a", "r", vec![], 65, "ok", true),
-                make_evidence("install_root", RegistryEvidenceField::ValueData, "b", "r", vec![], 35, "ok", true),
+                make_evidence(
+                    "direct_exe",
+                    RegistryEvidenceField::ValueData,
+                    "a",
+                    "r",
+                    vec![],
+                    65,
+                    "ok",
+                    true,
+                ),
+                make_evidence(
+                    "install_root",
+                    RegistryEvidenceField::ValueData,
+                    "b",
+                    "r",
+                    vec![],
+                    35,
+                    "ok",
+                    true,
+                ),
             ],
             risks: vec![],
             score: 100,
@@ -1156,7 +1421,15 @@ fn review1_shared_sibling_foreign_and_sensitive_trees_vetoed_with_zero_deletes()
             true,
             vec![(id.into(), finding)],
         );
-        let exec = execute_registry_plan(&backend, &storage, &plan, &[id.into()], false, &tracker, &cancel);
+        let exec = execute_registry_plan(
+            &backend,
+            &storage,
+            &plan,
+            &[id.into()],
+            false,
+            &tracker,
+            &cancel,
+        );
         assert_eq!(exec.verified_removed_count, 0);
         assert_eq!(exec.results[0].status, RegistryItemStatus::Protected);
     }
@@ -1171,7 +1444,12 @@ fn review1_shared_sibling_foreign_and_sensitive_trees_vetoed_with_zero_deletes()
 fn review2_restore_rejects_empty_journal_concurrent_change_and_sd_failure() {
     let backend = MockBackend::new(false);
     let storage = MockStorage::default();
-    let root = sample_key(Hive::Hkcu, View::Shared, AccessView::Native, r"SOFTWARE\Acme Corp\AcmeApp");
+    let root = sample_key(
+        Hive::Hkcu,
+        View::Shared,
+        AccessView::Native,
+        r"SOFTWARE\Acme Corp\AcmeApp",
+    );
     let run_key = sample_key(
         Hive::Hkcu,
         View::Shared,
@@ -1179,7 +1457,11 @@ fn review2_restore_rejects_empty_journal_concurrent_change_and_sd_failure() {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
     );
     if let Ok(mut s) = backend.0.lock() {
-        s.set_sz(&run_key, "AcmeApp", r#""C:\Program Files\AcmeApp\acme.exe""#);
+        s.set_sz(
+            &run_key,
+            "AcmeApp",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
         s.set_sz(&root, "V", "1");
         let n = s.ensure_key(&root);
         n.sd = Some(vec![1, 2, 3, 4]);
@@ -1209,14 +1491,18 @@ fn review2_restore_rejects_empty_journal_concurrent_change_and_sd_failure() {
     if let Ok(id) = bkp_empty {
         // Delete value so target is missing, but journal is empty.
         if let Ok(mut s) = backend.0.lock() {
-            let rid = MockState::key_id_str(run_key.hive, None, run_key.access_view, &run_key.subkey);
+            let rid =
+                MockState::key_id_str(run_key.hive, None, run_key.access_view, &run_key.subkey);
             if let Some(n) = s.nodes.get_mut(&rid) {
                 n.values.remove("AcmeApp");
             }
         }
         let rres = restore_registry_backup(&backend, &storage, &id, &tracker, &cancel);
         assert_eq!(rres[0].status, RegistryItemStatus::NotAttempted);
-        assert!(matches!(backend.read_value(&run_key, "AcmeApp"), Err(RegistryError::NotFound)));
+        assert!(matches!(
+            backend.read_value(&run_key, "AcmeApp"),
+            Err(RegistryError::NotFound)
+        ));
     }
 
     // 2. Concurrent value with different content -> RestoreConflict, existing preserved.
@@ -1317,7 +1603,10 @@ fn review4_descendant_keys_under_guid_do_not_receive_65_points() {
             _ => false,
         });
         if let Some(f) = found {
-            assert!(!f.selectable, "descendant {branch} must never be selectable");
+            assert!(
+                !f.selectable,
+                "descendant {branch} must never be selectable"
+            );
             assert!(
                 f.score < 65,
                 "descendant {branch} must not inherit 65-pt GUID ownership (got {})",
@@ -1358,7 +1647,11 @@ fn review5_spill_threshold_and_restore_cancel() {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
     );
     if let Ok(mut s) = backend.0.lock() {
-        s.set_sz(&run_key, "AcmeApp", r#""C:\Program Files\AcmeApp\acme.exe""#);
+        s.set_sz(
+            &run_key,
+            "AcmeApp",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
     }
     if let Ok(val) = backend.read_value(&run_key, "AcmeApp") {
         let vdig = value_digest(val.reg_type, &val.bytes);
@@ -1400,10 +1693,23 @@ fn round2_review1_foreign_vendor_and_unexplained_dword_vetoed_with_zero_deletes(
         r"SOFTWARE\Acme Corp\AcmeApp",
     );
     if let Ok(mut s) = backend.0.lock() {
-        s.set_sz(&foreign_vendor, "Exe", r#""C:\Program Files\AcmeApp\acme.exe""#);
-        s.set_sz(&own_with_foreign_dword, "Exe", r#""C:\Program Files\AcmeApp\acme.exe""#);
+        s.set_sz(
+            &foreign_vendor,
+            "Exe",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
+        s.set_sz(
+            &own_with_foreign_dword,
+            "Exe",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
         // Pre-existing unexplained foreign DWORD
-        s.set_raw(&own_with_foreign_dword, "ForeignSetting", 4, 99u32.to_le_bytes().to_vec());
+        s.set_raw(
+            &own_with_foreign_dword,
+            "ForeignSetting",
+            4,
+            99u32.to_le_bytes().to_vec(),
+        );
     }
     let cancel = AtomicBool::new(false);
     let tracker = RegistryProgressTracker::new("rr1", Arc::new(AtomicBool::new(false)));
@@ -1416,12 +1722,11 @@ fn round2_review1_foreign_vendor_and_unexplained_dword_vetoed_with_zero_deletes(
         &cancel,
     );
     // Neither foreign vendor same-name key nor tree with unexplained foreign DWORD is selectable!
-    assert!(
-        out.findings
-            .iter()
-            .filter(|f| f.operation == RegistryOperation::DeleteTree)
-            .all(|f| !f.selectable)
-    );
+    assert!(out
+        .findings
+        .iter()
+        .filter(|f| f.operation == RegistryOperation::DeleteTree)
+        .all(|f| !f.selectable));
     if let Ok(s) = backend.0.lock() {
         assert_eq!(s.delete_key_calls, 0);
         assert_eq!(s.delete_value_calls, 0);
@@ -1454,7 +1759,11 @@ fn round2_review2_different_id_active_conflict_blocks_writes() {
         install_location: r"C:\Program Files\AcmeApp".into(),
         ..Default::default()
     }];
-    assert!(super::plan::evaluate_active_conflicts(&plan, &active_same_root, true));
+    assert!(super::plan::evaluate_active_conflicts(
+        &plan,
+        &active_same_root,
+        true
+    ));
 
     // Different program_id, different root, but same DisplayIcon executable -> MUST conflict!
     let active_same_exe = vec![super::plan::ActiveProgramSnapshot {
@@ -1464,7 +1773,11 @@ fn round2_review2_different_id_active_conflict_blocks_writes() {
         display_icon: r"C:\Program Files\AcmeApp\acme.exe,0".into(),
         ..Default::default()
     }];
-    assert!(super::plan::evaluate_active_conflicts(&plan, &active_same_exe, true));
+    assert!(super::plan::evaluate_active_conflicts(
+        &plan,
+        &active_same_exe,
+        true
+    ));
 
     // Incomplete inventory -> MUST conflict!
     assert!(super::plan::evaluate_active_conflicts(&plan, &[], false));
@@ -1516,7 +1829,11 @@ fn round2_review3_journal_failure_halts_and_reconciles() {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
     );
     if let Ok(mut s) = backend.0.lock() {
-        s.set_sz(&run_key, "AcmeApp", r#""C:\Program Files\AcmeApp\acme.exe""#);
+        s.set_sz(
+            &run_key,
+            "AcmeApp",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
     }
     let Ok(raw) = backend.read_value(&run_key, "AcmeApp") else {
         return;
@@ -1529,8 +1846,26 @@ fn round2_review3_journal_failure_halts_and_reconciles() {
             value: Some("AcmeApp".into()),
         },
         evidence: vec![
-            make_evidence("direct_exe", RegistryEvidenceField::ValueData, "a", "r", vec![], 65, "ok", true),
-            make_evidence("install_root", RegistryEvidenceField::ValueData, "b", "r", vec![], 35, "ok", true),
+            make_evidence(
+                "direct_exe",
+                RegistryEvidenceField::ValueData,
+                "a",
+                "r",
+                vec![],
+                65,
+                "ok",
+                true,
+            ),
+            make_evidence(
+                "install_root",
+                RegistryEvidenceField::ValueData,
+                "b",
+                "r",
+                vec![],
+                35,
+                "ok",
+                true,
+            ),
         ],
         risks: vec![],
         score: 100,
@@ -1576,7 +1911,15 @@ fn round2_review3_journal_failure_halts_and_reconciles() {
     };
     let cancel = AtomicBool::new(false);
     let tracker = RegistryProgressTracker::new("jf0", Arc::new(AtomicBool::new(false)));
-    let exec0 = execute_registry_plan(&backend, &store0, &plan, &["jf1".into()], false, &tracker, &cancel);
+    let exec0 = execute_registry_plan(
+        &backend,
+        &store0,
+        &plan,
+        &["jf1".into()],
+        false,
+        &tracker,
+        &cancel,
+    );
     assert_eq!(exec0.verified_removed_count, 0);
     assert_eq!(exec0.results[0].status, RegistryItemStatus::BackupFailed);
     assert!(backend.read_value(&run_key, "AcmeApp").is_ok());
@@ -1586,13 +1929,27 @@ fn round2_review3_journal_failure_halts_and_reconciles() {
         fail_journal_after: 1,
         ..Default::default()
     };
-    let exec1 = execute_registry_plan(&backend, &store1, &plan, &["jf1".into()], false, &tracker, &cancel);
-    assert_eq!(exec1.results[0].status, RegistryItemStatus::VerificationFailed);
+    let exec1 = execute_registry_plan(
+        &backend,
+        &store1,
+        &plan,
+        &["jf1".into()],
+        false,
+        &tracker,
+        &cancel,
+    );
+    assert_eq!(
+        exec1.results[0].status,
+        RegistryItemStatus::VerificationFailed
+    );
     assert_eq!(exec1.results[0].reason_code, "post_commit_journal_failed");
     assert!(exec1.results[0].backup_id.is_some());
     let reconciled = super::recovery::reconcile_journal_with_live(&backend, &store1);
     assert_eq!(reconciled.len(), 1);
-    assert_eq!(reconciled[0].live_state, super::recovery::ReconciledLiveState::RemovedInLive);
+    assert_eq!(
+        reconciled[0].live_state,
+        super::recovery::ReconciledLiveState::RemovedInLive
+    );
 }
 
 #[test]
@@ -1606,7 +1963,11 @@ fn round2_review4_natural_walk_reaches_90_plus_for_dedicated_product_root() {
     );
     if let Ok(mut s) = backend.0.lock() {
         // Direct EXE value (65) + InstallRoot path value (35) = 100 naturally without hardcoding!
-        s.set_sz(&prod_root, "ExePath", r#""C:\Program Files\AcmeApp\acme.exe""#);
+        s.set_sz(
+            &prod_root,
+            "ExePath",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
         s.set_sz(&prod_root, "InstallDir", r"C:\Program Files\AcmeApp");
     }
     let mut cfg = make_cfg();
@@ -1624,8 +1985,15 @@ fn round2_review4_natural_walk_reaches_90_plus_for_dedicated_product_root() {
         .find(|f| matches!(&f.target, Target::Reg { value: None, .. }));
     assert!(tree_f.is_some(), "expected product root tree finding");
     if let Some(f) = tree_f {
-        assert!(f.score >= 90, "expected natural score >= 90, got {}", f.score);
-        assert!(f.selectable, "expected verified dedicated product root to be selectable");
+        assert!(
+            f.score >= 90,
+            "expected natural score >= 90, got {}",
+            f.score
+        );
+        assert!(
+            f.selectable,
+            "expected verified dedicated product root to be selectable"
+        );
         assert_eq!(f.operation, RegistryOperation::DeleteTree);
     }
 }
@@ -1697,7 +2065,10 @@ fn round3_review2_mixed_multi_sz_vetoes_entire_tree() {
         &HashSet::new(),
         &["mixedlist".to_string()].into_iter().collect(),
     );
-    assert!(audit.has_foreign_or_unknown_child, "mixed MULTI_SZ must veto entire tree");
+    assert!(
+        audit.has_foreign_or_unknown_child,
+        "mixed MULTI_SZ must veto entire tree"
+    );
 }
 
 #[test]
@@ -1748,8 +2119,26 @@ fn round3_review7_acl_change_after_backup_rolls_back_in_tx() {
             value: None,
         },
         evidence: vec![
-            make_evidence("direct_exe", RegistryEvidenceField::ValueData, "a", "r", vec![], 65, "ok", true),
-            make_evidence("install_root", RegistryEvidenceField::ValueData, "b", "r", vec![], 35, "ok", true),
+            make_evidence(
+                "direct_exe",
+                RegistryEvidenceField::ValueData,
+                "a",
+                "r",
+                vec![],
+                65,
+                "ok",
+                true,
+            ),
+            make_evidence(
+                "install_root",
+                RegistryEvidenceField::ValueData,
+                "b",
+                "r",
+                vec![],
+                35,
+                "ok",
+                true,
+            ),
         ],
         risks: vec![],
         score: 100,
@@ -1792,7 +2181,8 @@ fn round3_review7_acl_change_after_backup_rolls_back_in_tx() {
     let r_clone = root.clone();
     let hook = move |_id: &str| {
         if let Ok(mut s) = b_clone.0.lock() {
-            let rid = MockState::key_id_str(r_clone.hive, None, r_clone.access_view, &r_clone.subkey);
+            let rid =
+                MockState::key_id_str(r_clone.hive, None, r_clone.access_view, &r_clone.subkey);
             if let Some(n) = s.nodes.get_mut(&rid) {
                 n.sd = Some(vec![9, 9, 9]);
             }
@@ -1801,7 +2191,15 @@ fn round3_review7_acl_change_after_backup_rolls_back_in_tx() {
     // Also mutate before execute so pre-check catches Changed cleanly (0 deletes).
     hook("acl-1");
     let tracker = RegistryProgressTracker::new("r3-7", Arc::new(AtomicBool::new(false)));
-    let exec = super::plan::execute_registry_plan(&backend, &storage, &plan, &["acl-1".into()], false, &tracker, &cancel);
+    let exec = super::plan::execute_registry_plan(
+        &backend,
+        &storage,
+        &plan,
+        &["acl-1".into()],
+        false,
+        &tracker,
+        &cancel,
+    );
     assert_eq!(exec.verified_removed_count, 0);
     assert_eq!(exec.results[0].status, RegistryItemStatus::Changed);
     assert!(matches!(backend.key_exists(&root), Ok(true)));
@@ -1818,7 +2216,11 @@ fn round3_review9_reinstalled_program_blocks_restore() {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
     );
     if let Ok(mut s) = backend.0.lock() {
-        s.set_sz(&run_key, "AcmeApp", r#""C:\Program Files\AcmeApp\acme.exe""#);
+        s.set_sz(
+            &run_key,
+            "AcmeApp",
+            r#""C:\Program Files\AcmeApp\acme.exe""#,
+        );
     }
     let Ok(val) = backend.read_value(&run_key, "AcmeApp") else {
         return;
@@ -1848,13 +2250,7 @@ fn round3_review9_reinstalled_program_blocks_restore() {
     let cancel = AtomicBool::new(false);
     let tracker = RegistryProgressTracker::new("r3-9", Arc::new(AtomicBool::new(false)));
     let rres = super::recovery::restore_registry_backup_checked(
-        &backend,
-        &storage,
-        &bkp_id,
-        &active,
-        true,
-        &tracker,
-        &cancel,
+        &backend, &storage, &bkp_id, &active, true, &tracker, &cancel,
     );
     assert_eq!(rres[0].status, RegistryItemStatus::RestoreConflict);
     assert_eq!(rres[0].reason_code, "program_reinstalled_conflict");
@@ -1863,7 +2259,12 @@ fn round3_review9_reinstalled_program_blocks_restore() {
 #[test]
 fn steam_game_walk_protects_valve_and_steam_client_but_keeps_game_entries() {
     let backend = MockBackend::new(false);
-    let valve_key = sample_key(Hive::Hkcu, View::Shared, AccessView::Native, r"Software\Valve");
+    let valve_key = sample_key(
+        Hive::Hkcu,
+        View::Shared,
+        AccessView::Native,
+        r"Software\Valve",
+    );
     let steam_key = sample_key(
         Hive::Hkcu,
         View::Shared,
@@ -1904,10 +2305,22 @@ fn steam_game_walk_protects_valve_and_steam_client_but_keeps_game_entries() {
 
     if let Ok(mut s) = backend.0.lock() {
         s.set_sz(&valve_key, "Install", r"C:\Program Files (x86)\Steam");
-        s.set_sz(&steam_key, "SteamExe", r"C:\Program Files (x86)\Steam\steam.exe");
+        s.set_sz(
+            &steam_key,
+            "SteamExe",
+            r"C:\Program Files (x86)\Steam\steam.exe",
+        );
         s.set_sz(&steam_apps_key, "Name", "Counter-Strike 2");
-        s.set_sz(&steam_wow_key, "InstallPath", r"C:\Program Files (x86)\Steam");
-        s.set_sz(&run_key, "Steam", r#""C:\Program Files (x86)\Steam\steam.exe" -silent"#);
+        s.set_sz(
+            &steam_wow_key,
+            "InstallPath",
+            r"C:\Program Files (x86)\Steam",
+        );
+        s.set_sz(
+            &run_key,
+            "Steam",
+            r#""C:\Program Files (x86)\Steam\steam.exe" -silent"#,
+        );
         s.set_sz(&game_key, "InstallPath", cs2_exe);
         s.set_sz(&uninstall_key, "DisplayName", "Counter-Strike 2");
         s.set_sz(
@@ -1921,7 +2334,8 @@ fn steam_game_walk_protects_valve_and_steam_client_but_keeps_game_entries() {
         program_name: "Counter-Strike 2".into(),
         program_id: "Steam App 730".into(),
         publisher: "Valve".into(),
-        install_location: r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive".into(),
+        install_location:
+            r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive".into(),
         executables: vec![cs2_exe.into()],
         msi_product_code: None,
         pre_uninstall_verified: true,
@@ -1943,7 +2357,12 @@ fn steam_game_walk_protects_valve_and_steam_client_but_keeps_game_entries() {
     let tracker = RegistryProgressTracker::new("steam-reg-guard", Arc::new(AtomicBool::new(false)));
     let out = super::walk::run_walk_on_roots(
         &backend,
-        &[valve_key.clone(), steam_wow_key.clone(), run_key.clone(), uninstall_key.clone()],
+        &[
+            valve_key.clone(),
+            steam_wow_key.clone(),
+            run_key.clone(),
+            uninstall_key.clone(),
+        ],
         &game_cfg,
         &tracker,
         &cancel,
@@ -1953,34 +2372,49 @@ fn steam_game_walk_protects_valve_and_steam_client_but_keeps_game_entries() {
         .findings
         .iter()
         .map(|f| match &f.target {
-            Target::Reg { key, value: Some(v) } => format!("{}::{v}", key.display_path()),
+            Target::Reg {
+                key,
+                value: Some(v),
+            } => format!("{}::{v}", key.display_path()),
             Target::Reg { key, value: None } => key.display_path(),
             _ => String::new(),
         })
         .collect();
 
     assert!(
-        !paths.iter().any(|p| p.eq_ignore_ascii_case(r"HKCU:\Software\Valve")),
+        !paths
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(r"HKCU:\Software\Valve")),
         "Valve root leaked: {paths:?}"
     );
     assert!(
-        !paths.iter().any(|p| p.to_ascii_lowercase().starts_with(r"hkcu:\software\valve::")),
+        !paths.iter().any(|p| p
+            .to_ascii_lowercase()
+            .starts_with(r"hkcu:\software\valve::")),
         "Valve direct value leaked: {paths:?}"
     );
     assert!(
-        !paths.iter().any(|p| p.to_ascii_lowercase().contains(r"\software\valve\steam")),
+        !paths
+            .iter()
+            .any(|p| p.to_ascii_lowercase().contains(r"\software\valve\steam")),
         "Steam client key leaked: {paths:?}"
     );
     assert!(
-        !paths.iter().any(|p| p.to_ascii_lowercase().contains(r"\run::steam")),
+        !paths
+            .iter()
+            .any(|p| p.to_ascii_lowercase().contains(r"\run::steam")),
         "Run::Steam leaked: {paths:?}"
     );
     assert!(
-        paths.iter().any(|p| p.to_ascii_lowercase().contains(r"\software\valve\counter-strike 2")),
+        paths.iter().any(|p| p
+            .to_ascii_lowercase()
+            .contains(r"\software\valve\counter-strike 2")),
         "Game-specific key should still be discovered: {paths:?}"
     );
     assert!(
-        paths.iter().any(|p| p.to_ascii_lowercase().contains(r"\uninstall\steam app 730")),
+        paths
+            .iter()
+            .any(|p| p.to_ascii_lowercase().contains(r"\uninstall\steam app 730")),
         "Game Uninstall key should still be discovered: {paths:?}"
     );
 

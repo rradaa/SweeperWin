@@ -164,11 +164,10 @@ fn measure_system_disk(junk_bytes: u64) -> DiskTelemetry {
 
 /// Collects live disk and RAM telemetry plus startup item count in a single blocking pass.
 pub async fn collect_system_telemetry(junk_bytes: u64, startup_count: usize) -> SystemTelemetry {
-    let (disk, (used_mem, total_mem)) = tokio::task::spawn_blocking(move || {
-        (measure_system_disk(junk_bytes), measure_memory())
-    })
-    .await
-    .unwrap_or_else(|_| (measure_system_disk(junk_bytes), (0, 0)));
+    let (disk, (used_mem, total_mem)) =
+        tokio::task::spawn_blocking(move || (measure_system_disk(junk_bytes), measure_memory()))
+            .await
+            .unwrap_or_else(|_| (measure_system_disk(junk_bytes), (0, 0)));
 
     let gib = 1024.0 * 1024.0 * 1024.0;
     let used_gb = round_1_decimal(used_mem as f64 / gib);
@@ -302,7 +301,11 @@ fn trim_working_sets_native() {
         fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
         fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
         fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
-        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut c_void;
         fn CloseHandle(h_object: *mut c_void) -> i32;
     }
 
@@ -327,7 +330,11 @@ fn trim_working_sets_native() {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.sz_exe_file.len());
                 let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..len]);
-                captured.push((entry.th32_process_id, entry.th32_parent_process_id, exe_name));
+                captured.push((
+                    entry.th32_process_id,
+                    entry.th32_parent_process_id,
+                    exe_name,
+                ));
                 if Process32NextW(snap, &mut entry) == 0 {
                     break;
                 }
@@ -344,7 +351,11 @@ fn trim_working_sets_native() {
             continue;
         }
         unsafe {
-            let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            let h = OpenProcess(
+                PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
             if !h.is_null() {
                 let _ = EmptyWorkingSet(h);
                 let _ = CloseHandle(h);
@@ -372,7 +383,10 @@ mod tests {
             "MsMpEng.exe",
             "svchost.exe",
         ] {
-            assert!(is_excluded_critical_process(proc_name), "expected {proc_name} excluded");
+            assert!(
+                is_excluded_critical_process(proc_name),
+                "expected {proc_name} excluded"
+            );
         }
         assert!(!is_excluded_critical_process("notepad.exe"));
 

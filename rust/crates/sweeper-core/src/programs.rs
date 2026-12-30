@@ -14,7 +14,9 @@ use serde_json::Value;
 
 use crate::error::{Result, SweeperError};
 use crate::security::{is_path_confined, normalize_lexical};
-use crate::windows_system::{get_persistent_data_dir, move_to_recycle_bin, rename_atomic_windows_safe};
+use crate::windows_system::{
+    get_persistent_data_dir, move_to_recycle_bin, rename_atomic_windows_safe,
+};
 
 #[cfg(windows)]
 use crate::windows_system::CREATE_NO_WINDOW;
@@ -495,10 +497,9 @@ pub fn resolve_system_binary_path(exe: &str, arch: &str) -> String {
                     | "powershell.exe"
                     | "cmd.exe"
             ) {
-                if let (Some(prefix), Some(suffix)) = (
-                    trimmed.get(..pos),
-                    trimmed.get(pos + r"\system32\".len()..),
-                ) {
+                if let (Some(prefix), Some(suffix)) =
+                    (trimmed.get(..pos), trimmed.get(pos + r"\system32\".len()..))
+                {
                     let alt = format!("{prefix}\\SysWOW64\\{suffix}");
                     let alt_path = Path::new(&alt);
                     if alt_path.is_absolute() && alt_path.is_file() {
@@ -515,10 +516,9 @@ pub fn resolve_system_binary_path(exe: &str, arch: &str) -> String {
     }
 
     if let Some(pos) = lower.find(r"\system32\") {
-        if let (Some(prefix), Some(suffix)) = (
-            trimmed.get(..pos),
-            trimmed.get(pos + r"\system32\".len()..),
-        ) {
+        if let (Some(prefix), Some(suffix)) =
+            (trimmed.get(..pos), trimmed.get(pos + r"\system32\".len()..))
+        {
             let alt = format!("{prefix}\\SysWOW64\\{suffix}");
             let alt_path = Path::new(&alt);
             if alt_path.is_absolute() && alt_path.is_file() {
@@ -526,10 +526,9 @@ pub fn resolve_system_binary_path(exe: &str, arch: &str) -> String {
             }
         }
     } else if let Some(pos) = lower.find(r"\syswow64\") {
-        if let (Some(prefix), Some(suffix)) = (
-            trimmed.get(..pos),
-            trimmed.get(pos + r"\syswow64\".len()..),
-        ) {
+        if let (Some(prefix), Some(suffix)) =
+            (trimmed.get(..pos), trimmed.get(pos + r"\syswow64\".len()..))
+        {
             let alt = format!("{prefix}\\System32\\{suffix}");
             let alt_path = Path::new(&alt);
             if alt_path.is_absolute() && alt_path.is_file() {
@@ -833,7 +832,11 @@ pub fn extract_steam_app_id(program_id: &str, uninstall_string: &str) -> Option<
     let id_low = id_trim.to_ascii_lowercase();
     if let Some(rest_len) = id_low.strip_prefix("steam app ").map(|s| s.len()) {
         let tail = id_trim.get(id_trim.len().saturating_sub(rest_len)..)?;
-        let digits: String = tail.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+        let digits: String = tail
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
         if !digits.is_empty() {
             return Some(digits);
         }
@@ -1035,7 +1038,10 @@ pub fn is_protected_launcher_path(path: &Path, target_name: &str, target_id: &st
         return true;
     }
     if !launcher_allowed("ea")
-        && matches!(file_name, "eadesktop.exe" | "origin.exe" | "eabackgroundservice.exe")
+        && matches!(
+            file_name,
+            "eadesktop.exe" | "origin.exe" | "eabackgroundservice.exe"
+        )
     {
         return true;
     }
@@ -1200,8 +1206,10 @@ pub fn is_protected_launcher_registry_path(
             || key_part.contains(r"\software\classes\steam\")
             || low.contains(r"\app paths\steam.exe")
             || low.contains(r"\applications\steam.exe")
-            || ((low.contains(r"\run::") || low.contains(r"\runonce::")) && low.contains("::steam"))
-            || ((low.contains(r"\muicache::") || low.contains(r"\compatibility assistant\store::"))
+            || ((low.contains(r"\run::") || low.contains(r"\runonce::"))
+                && low.contains("::steam"))
+            || ((low.contains(r"\muicache::")
+                || low.contains(r"\compatibility assistant\store::"))
                 && low.contains(r"\steam.exe")))
     {
         return true;
@@ -1503,8 +1511,7 @@ pub async fn desktop_inventory(strict: bool) -> Option<Vec<InstalledProgram>> {
                             sk.get_value("UninstallString").unwrap_or_default();
                         let quiet_uninstall_string: String =
                             sk.get_value("QuietUninstallString").unwrap_or_default();
-                        let display_icon: String =
-                            sk.get_value("DisplayIcon").unwrap_or_default();
+                        let display_icon: String = sk.get_value("DisplayIcon").unwrap_or_default();
                         let windows_installer =
                             sk.get_value::<u32, _>("WindowsInstaller").unwrap_or(0) == 1;
                         let mut is_broken = is_uninstall_string_broken(
@@ -1521,8 +1528,7 @@ pub async fn desktop_inventory(strict: bool) -> Option<Vec<InstalledProgram>> {
                                 is_broken = false;
                             }
                         }
-                        let raw_loc: String =
-                            sk.get_value("InstallLocation").unwrap_or_default();
+                        let raw_loc: String = sk.get_value("InstallLocation").unwrap_or_default();
                         let mut install_location = expand_windows_env_vars(raw_loc.trim())
                             .trim()
                             .trim_matches('"')
@@ -1551,7 +1557,11 @@ pub async fn desktop_inventory(strict: bool) -> Option<Vec<InstalledProgram>> {
                         let publisher_raw: String = sk.get_value("Publisher").unwrap_or_default();
                         let publisher = {
                             let p = publisher_raw.trim();
-                            if p.is_empty() { "—".into() } else { p.to_string() }
+                            if p.is_empty() {
+                                "—".into()
+                            } else {
+                                p.to_string()
+                            }
                         };
                         let version_raw: String =
                             sk.get_value("DisplayVersion").unwrap_or_default();
@@ -1636,11 +1646,18 @@ Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.SignatureKind -ne '
 "#;
         let ps_bin = crate::windows_system::resolve_system32_binary("powershell.exe");
         let mut cmd = tokio::process::Command::new(ps_bin);
-        cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .creation_flags(CREATE_NO_WINDOW);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .creation_flags(CREATE_NO_WINDOW);
         let Ok(Ok(output)) =
             tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await
         else {
@@ -1660,8 +1677,7 @@ Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.SignatureKind -ne '
             Value::Object(_) => vec![parsed],
             _ => Vec::new(),
         };
-        arr
-            .into_iter()
+        arr.into_iter()
             .filter_map(|obj| {
                 let raw_name = obj.get("Name")?.as_str()?.trim().to_string();
                 let pkg = obj
@@ -1827,7 +1843,9 @@ pub async fn list_uninstall_history() -> Vec<UninstallHistoryEntry> {
     load_uninstall_history_inner().await
 }
 
-pub async fn append_uninstall_history(entry: UninstallHistoryEntry) -> Result<Vec<UninstallHistoryEntry>> {
+pub async fn append_uninstall_history(
+    entry: UninstallHistoryEntry,
+) -> Result<Vec<UninstallHistoryEntry>> {
     let _guard = history_lock().lock().await;
     let mut list = load_uninstall_history_inner().await;
     list.insert(0, entry);
@@ -1907,7 +1925,10 @@ fn resolve_locale_msg(version_dir: &Path, default_locale: Option<&str>, raw: &st
         }
     }
     for loc in candidates {
-        let msg_file = version_dir.join("_locales").join(&loc).join("messages.json");
+        let msg_file = version_dir
+            .join("_locales")
+            .join(&loc)
+            .join("messages.json");
         let Ok(txt) = std::fs::read_to_string(&msg_file) else {
             continue;
         };
@@ -1993,12 +2014,18 @@ fn scan_chromium_extensions(
             let name = resolve_locale_msg(
                 &version_dir,
                 default_locale,
-                manifest.get("name").and_then(Value::as_str).unwrap_or(&ext_id),
+                manifest
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&ext_id),
             );
             let description = resolve_locale_msg(
                 &version_dir,
                 default_locale,
-                manifest.get("description").and_then(Value::as_str).unwrap_or(""),
+                manifest
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
             );
             let version = manifest
                 .get("version")
@@ -2063,7 +2090,9 @@ pub async fn list_browser_extensions() -> Vec<BrowserExtensionItem> {
             );
             scan_chromium_extensions(
                 "Brave",
-                &l.join("BraveSoftware").join("Brave-Browser").join("User Data"),
+                &l.join("BraveSoftware")
+                    .join("Brave-Browser")
+                    .join("User Data"),
                 &mut out,
             );
         }
@@ -2150,8 +2179,13 @@ pub async fn list_browser_extensions() -> Vec<BrowserExtensionItem> {
                             enabled: active,
                             path,
                             size_bytes,
-                            managed_by_policy: addon_loc == "app-system-share" || addon_loc == "app-system-local",
-                            install_source: if addon_loc.is_empty() { "profile".into() } else { addon_loc.to_string() },
+                            managed_by_policy: addon_loc == "app-system-share"
+                                || addon_loc == "app-system-local",
+                            install_source: if addon_loc.is_empty() {
+                                "profile".into()
+                            } else {
+                                addon_loc.to_string()
+                            },
                         });
                     }
                 }
@@ -2180,12 +2214,36 @@ fn apply_chromium_policy_and_registry_flags(items: &mut [BrowserExtensionItem]) 
     let mut reg_set: HashSet<(String, String)> = HashSet::new();
 
     for (browser_key, root, sub) in [
-        ("chrome", &hklm, r"SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist"),
-        ("chrome", &hkcu, r"SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist"),
-        ("edge", &hklm, r"SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist"),
-        ("edge", &hkcu, r"SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist"),
-        ("brave", &hklm, r"SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist"),
-        ("brave", &hkcu, r"SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist"),
+        (
+            "chrome",
+            &hklm,
+            r"SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist",
+        ),
+        (
+            "chrome",
+            &hkcu,
+            r"SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist",
+        ),
+        (
+            "edge",
+            &hklm,
+            r"SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist",
+        ),
+        (
+            "edge",
+            &hkcu,
+            r"SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist",
+        ),
+        (
+            "brave",
+            &hklm,
+            r"SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist",
+        ),
+        (
+            "brave",
+            &hkcu,
+            r"SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist",
+        ),
     ] {
         for view_flag in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
             let Ok(key) = root.open_subkey_with_flags(sub, KEY_READ | view_flag) else {
@@ -2195,7 +2253,8 @@ fn apply_chromium_policy_and_registry_flags(items: &mut [BrowserExtensionItem]) 
                 if let Ok(val) = key.get_value::<String, _>(&val_name) {
                     if let Some(ext_id) = val.split(';').next().map(str::trim) {
                         if !ext_id.is_empty() {
-                            policy_set.insert((browser_key.to_string(), ext_id.to_ascii_lowercase()));
+                            policy_set
+                                .insert((browser_key.to_string(), ext_id.to_ascii_lowercase()));
                         }
                     }
                 }
@@ -2225,13 +2284,48 @@ fn apply_chromium_policy_and_registry_flags(items: &mut [BrowserExtensionItem]) 
     }
 
     for (browser_key, root, sub, flags) in [
-        ("chrome", &hklm, r"SOFTWARE\Google\Chrome\Extensions", KEY_READ | KEY_WOW64_64KEY),
-        ("chrome", &hklm, r"SOFTWARE\Google\Chrome\Extensions", KEY_READ | KEY_WOW64_32KEY),
-        ("chrome", &hkcu, r"SOFTWARE\Google\Chrome\Extensions", KEY_READ | KEY_WOW64_64KEY),
-        ("edge", &hklm, r"SOFTWARE\Microsoft\Edge\Extensions", KEY_READ | KEY_WOW64_64KEY),
-        ("edge", &hkcu, r"SOFTWARE\Microsoft\Edge\Extensions", KEY_READ | KEY_WOW64_64KEY),
-        ("brave", &hklm, r"SOFTWARE\BraveSoftware\Brave-Browser\Extensions", KEY_READ | KEY_WOW64_64KEY),
-        ("brave", &hkcu, r"SOFTWARE\BraveSoftware\Brave-Browser\Extensions", KEY_READ | KEY_WOW64_64KEY),
+        (
+            "chrome",
+            &hklm,
+            r"SOFTWARE\Google\Chrome\Extensions",
+            KEY_READ | KEY_WOW64_64KEY,
+        ),
+        (
+            "chrome",
+            &hklm,
+            r"SOFTWARE\Google\Chrome\Extensions",
+            KEY_READ | KEY_WOW64_32KEY,
+        ),
+        (
+            "chrome",
+            &hkcu,
+            r"SOFTWARE\Google\Chrome\Extensions",
+            KEY_READ | KEY_WOW64_64KEY,
+        ),
+        (
+            "edge",
+            &hklm,
+            r"SOFTWARE\Microsoft\Edge\Extensions",
+            KEY_READ | KEY_WOW64_64KEY,
+        ),
+        (
+            "edge",
+            &hkcu,
+            r"SOFTWARE\Microsoft\Edge\Extensions",
+            KEY_READ | KEY_WOW64_64KEY,
+        ),
+        (
+            "brave",
+            &hklm,
+            r"SOFTWARE\BraveSoftware\Brave-Browser\Extensions",
+            KEY_READ | KEY_WOW64_64KEY,
+        ),
+        (
+            "brave",
+            &hkcu,
+            r"SOFTWARE\BraveSoftware\Brave-Browser\Extensions",
+            KEY_READ | KEY_WOW64_64KEY,
+        ),
     ] {
         let Ok(key) = root.open_subkey_with_flags(sub, flags) else {
             continue;
@@ -2348,7 +2442,11 @@ pub(crate) fn is_browser_running(browser: &str) -> Option<&'static str> {
         let n = p.name().to_string_lossy().to_lowercase();
         n == exe_name || n == stem
     });
-    if running { Some(exe_name) } else { None }
+    if running {
+        Some(exe_name)
+    } else {
+        None
+    }
 }
 
 fn is_safe_extension_path(path: &Path) -> bool {
@@ -2357,7 +2455,10 @@ fn is_safe_extension_path(path: &Path) -> bool {
     }
     let norm = normalize_lexical(path);
     let lower = norm.to_string_lossy().to_lowercase();
-    if !(lower.contains(r"\extensions\") || lower.contains("/extensions/") || lower.ends_with(".xpi")) {
+    if !(lower.contains(r"\extensions\")
+        || lower.contains("/extensions/")
+        || lower.ends_with(".xpi"))
+    {
         return false;
     }
     let mut allowed_roots = Vec::new();
@@ -2370,7 +2471,9 @@ fn is_safe_extension_path(path: &Path) -> bool {
     if allowed_roots.is_empty() {
         return false;
     }
-    allowed_roots.iter().any(|root| is_path_confined(root, &norm))
+    allowed_roots
+        .iter()
+        .any(|root| is_path_confined(root, &norm))
 }
 
 pub async fn remove_browser_extension(
@@ -2405,7 +2508,9 @@ pub async fn remove_browser_extension(
     }
     let trimmed = ext_path.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err(SweeperError::InvalidInput("Extension path is empty.".into()));
+        return Err(SweeperError::InvalidInput(
+            "Extension path is empty.".into(),
+        ));
     }
     let path = normalize_lexical(Path::new(trimmed));
     if !is_safe_extension_path(&path)
@@ -2459,7 +2564,8 @@ pub async fn remove_browser_extension(
                 .stderr(std::process::Stdio::null())
                 .kill_on_drop(true)
                 .creation_flags(CREATE_NO_WINDOW);
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(4), kill_hard.status()).await;
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(4), kill_hard.status()).await;
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         }
     }
@@ -2506,7 +2612,9 @@ pub async fn remove_browser_extension(
                 if is_safe_profile_json_target(&ff_ext) {
                     if let Ok(raw) = tokio::fs::read_to_string(&ff_ext).await {
                         if let Ok(mut json) = serde_json::from_str::<Value>(&raw) {
-                            if let Some(addons) = json.get_mut("addons").and_then(Value::as_array_mut) {
+                            if let Some(addons) =
+                                json.get_mut("addons").and_then(Value::as_array_mut)
+                            {
                                 let before = addons.len();
                                 addons.retain(|a| {
                                     a.get("id")
@@ -2642,12 +2750,21 @@ pub fn has_reparse_ancestor(path: &Path) -> bool {
             .filter(|p| p.eq_ignore_ascii_case(r"\\?\UNC\"))
             .and_then(|_| trimmed.get(8..))
         {
-            if rest.split(['\\', '/']).filter(|seg| !seg.is_empty()).count() <= 2 {
+            if rest
+                .split(['\\', '/'])
+                .filter(|seg| !seg.is_empty())
+                .count()
+                <= 2
+            {
                 break;
             }
         } else if let Some(rest) = trimmed.strip_prefix(r"\\") {
             if !rest.starts_with(r"?\")
-                && rest.split(['\\', '/']).filter(|seg| !seg.is_empty()).count() <= 2
+                && rest
+                    .split(['\\', '/'])
+                    .filter(|seg| !seg.is_empty())
+                    .count()
+                    <= 2
             {
                 break;
             }
@@ -2710,7 +2827,13 @@ pub fn is_critical_profile_or_boot_file(path: &Path) -> bool {
         .trim_end_matches(['.', ' ']);
     matches!(
         fname,
-        "ntuser.dat" | "usrclass.dat" | "pagefile.sys" | "hiberfil.sys" | "swapfile.sys" | "bootmgr" | "bootnxt"
+        "ntuser.dat"
+            | "usrclass.dat"
+            | "pagefile.sys"
+            | "hiberfil.sys"
+            | "swapfile.sys"
+            | "bootmgr"
+            | "bootnxt"
     ) || fname.starts_with("ntuser.dat.")
         || fname.starts_with("usrclass.dat.")
 }
@@ -2848,7 +2971,14 @@ pub fn is_safe_force_uninstall_dir(path: &Path) -> bool {
                             "onedrive\\pictures",
                         ]
                     } else {
-                        &["desktop", "documents", "pictures", "downloads", "videos", "music"]
+                        &[
+                            "desktop",
+                            "documents",
+                            "pictures",
+                            "downloads",
+                            "videos",
+                            "music",
+                        ]
                     };
                     for sub in subs {
                         if lower == format!(r"{env_norm}\{sub}") {
@@ -2863,7 +2993,10 @@ pub fn is_safe_force_uninstall_dir(path: &Path) -> bool {
                         return false;
                     }
                     if let Some(parent) = Path::new(&env_norm).parent() {
-                        let parent_str = parent.to_string_lossy().trim_end_matches('\\').to_lowercase();
+                        let parent_str = parent
+                            .to_string_lossy()
+                            .trim_end_matches('\\')
+                            .to_lowercase();
                         if !parent_str.is_empty() && lower == format!(r"{parent_str}\locallow") {
                             return false;
                         }
@@ -2992,7 +3125,10 @@ async fn verify_program_still_installed(
     if let Some(exe) = exe_path {
         let trimmed = exe.trim();
         let lower = trimmed.to_ascii_lowercase();
-        if !lower.contains("msiexec") && !lower.contains("rundll32") && (trimmed.contains('\\') || trimmed.contains('/')) {
+        if !lower.contains("msiexec")
+            && !lower.contains("rundll32")
+            && (trimmed.contains('\\') || trimmed.contains('/'))
+        {
             return Path::new(trimmed).exists();
         }
     }
@@ -3053,7 +3189,10 @@ fn shell_execute_ex_open(target: &str, working_dir: Option<&Path>) -> bool {
         lp_verb: op.as_ptr(),
         lp_file: file.as_ptr(),
         lp_parameters: std::ptr::null(),
-        lp_directory: dir_wide.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null()),
+        lp_directory: dir_wide
+            .as_ref()
+            .map(|v| v.as_ptr())
+            .unwrap_or(std::ptr::null()),
         n_show: SW_SHOWNORMAL,
         h_inst_app: std::ptr::null_mut(),
         lp_id_list: std::ptr::null_mut(),
@@ -3136,7 +3275,9 @@ async fn launch_elevated_uninstaller(
         Ok(Err(crate::windows_system::ElevatedLaunchError::Timeout)) => {
             crate::windows_system::log_local_error(
                 "uninstaller",
-                &format!("Elevated uninstaller still running after 1800s for {program_name} ({exe})"),
+                &format!(
+                    "Elevated uninstaller still running after 1800s for {program_name} ({exe})"
+                ),
             );
             Err(crate::windows_system::ElevatedLaunchError::Timeout)
         }
@@ -3189,10 +3330,7 @@ pub fn find_running_processes_in_dir(install_location: &str) -> Vec<RunningProce
         let Some(exe) = proc_info.exe() else {
             continue;
         };
-        let exe_norm = exe
-            .to_string_lossy()
-            .replace('/', "\\")
-            .to_lowercase();
+        let exe_norm = exe.to_string_lossy().replace('/', "\\").to_lowercase();
         if exe_norm.starts_with(&prefix) {
             out.push(RunningProcessInfo {
                 pid: pid_u32,
@@ -3242,7 +3380,11 @@ async fn stop_processes_gracefully(pids: &[u32]) -> usize {
         return 0;
     }
     let self_pid = std::process::id();
-    let targets: Vec<u32> = pids.iter().copied().filter(|&p| p != self_pid && p > 4).collect();
+    let targets: Vec<u32> = pids
+        .iter()
+        .copied()
+        .filter(|&p| p != self_pid && p > 4)
+        .collect();
     let taskkill_bin = crate::windows_system::resolve_system32_binary("taskkill.exe");
     for pid in &targets {
         let mut cmd = tokio::process::Command::new(&taskkill_bin);
@@ -3369,7 +3511,11 @@ fn is_msi_execute_mutex_active() -> bool {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn OpenMutexW(dw_desired_access: u32, b_inherit_handle: i32, lp_name: *const u16) -> *mut c_void;
+        fn OpenMutexW(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
         fn CloseHandle(h_object: *mut c_void) -> i32;
         fn GetLastError() -> u32;
     }
@@ -3486,7 +3632,10 @@ fn uninstall_backup_key_still_exists(key_path: &str, registry_view: &str) -> boo
     if sub.is_empty() {
         return false;
     }
-    let wow_flag = if sub.to_ascii_lowercase().contains("wow6432node") || registry_view == "hklm_32" || registry_view == "hkcu_32" {
+    let wow_flag = if sub.to_ascii_lowercase().contains("wow6432node")
+        || registry_view == "hklm_32"
+        || registry_view == "hkcu_32"
+    {
         KEY_WOW64_32KEY
     } else {
         KEY_WOW64_64KEY
@@ -3551,7 +3700,8 @@ pub async fn remove_uninstall_registry_key(
                     KEY_WOW64_64KEY,
                 };
                 use winreg::RegKey;
-                let sub = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{raw_key_id}");
+                let sub =
+                    format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{raw_key_id}");
                 if RegKey::predef(HKEY_CURRENT_USER)
                     .open_subkey_with_flags(&sub, KEY_READ | KEY_WOW64_64KEY)
                     .is_ok()
@@ -3643,8 +3793,7 @@ async fn run_uninstaller_once(
                     .map_err(|e| format!("Güvenlik engeli (cmd): {e}"))?;
                 format!("{flag} \"{safe_inner}\"")
             } else {
-                validate_bat_cmd_tail(t_trim)
-                    .map_err(|e| format!("Güvenlik engeli (cmd): {e}"))?
+                validate_bat_cmd_tail(t_trim).map_err(|e| format!("Güvenlik engeli (cmd): {e}"))?
             };
             if !cmd_raw_arg.is_empty() {
                 c.raw_arg(&cmd_raw_arg);
@@ -3736,7 +3885,9 @@ async fn run_uninstaller_once(
                         Err(e) => Err(e.to_string()),
                     };
                 }
-                match tokio::time::timeout(std::time::Duration::from_millis(200), child.wait()).await {
+                match tokio::time::timeout(std::time::Duration::from_millis(200), child.wait())
+                    .await
+                {
                     Ok(res) => break res,
                     Err(_) => continue,
                 }
@@ -3757,7 +3908,9 @@ async fn run_uninstaller_once(
         }
         Err(err) if err.raw_os_error() == Some(740) => {
             let elev_start = std::time::Instant::now();
-            match launch_elevated_uninstaller(&program.name, &host_exe, &elevated_args, working_dir).await {
+            match launch_elevated_uninstaller(&program.name, &host_exe, &elevated_args, working_dir)
+                .await
+            {
                 Ok((pid_opt, code_opt)) => {
                     if let Some(pid) = pid_opt {
                         let remaining = std::time::Duration::from_secs(1800)
@@ -3779,7 +3932,10 @@ async fn run_uninstaller_once(
             }
         }
         Err(err) => {
-            if args.is_empty() && shell_execute_ex_open_async(exe.to_string(), working_dir.map(Path::to_path_buf)).await {
+            if args.is_empty()
+                && shell_execute_ex_open_async(exe.to_string(), working_dir.map(Path::to_path_buf))
+                    .await
+            {
                 Ok((None, None))
             } else {
                 Err(err.to_string())
@@ -3789,10 +3945,7 @@ async fn run_uninstaller_once(
 }
 
 /// Runs a standard, forced, or UWP uninstall with default options (`close_running = false`).
-pub async fn uninstall_program(
-    program: &InstalledProgram,
-    mode: &str,
-) -> UninstallOutcome {
+pub async fn uninstall_program(program: &InstalledProgram, mode: &str) -> UninstallOutcome {
     uninstall_program_cancellable_opts(program, mode, false, true, None).await
 }
 
@@ -3943,7 +4096,8 @@ async fn uninstall_with_identity(
             let running = find_running_processes_in_dir(&program.install_location);
             if !running.is_empty() {
                 if !close_running {
-                    let names: Vec<String> = running.iter().take(4).map(|p| p.name.clone()).collect();
+                    let names: Vec<String> =
+                        running.iter().take(4).map(|p| p.name.clone()).collect();
                     let extra = if running.len() > 4 {
                         format!(" (+{})", running.len() - 4)
                     } else {
@@ -4060,17 +4214,29 @@ async fn uninstall_with_identity(
                         if crate::windows_system::detect_windows_elevation().await {
                             let base_raw = program.id.split('_').next().unwrap_or("");
                             if !base_raw.is_empty() {
-                                let base_b64 = base64::engine::general_purpose::STANDARD.encode(base_raw.as_bytes());
+                                let base_b64 = base64::engine::general_purpose::STANDARD
+                                    .encode(base_raw.as_bytes());
                                 let prov_ps = format!(
                                     "$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $base = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{base_b64}')); Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object {{ $_.PackageName -like ($base + '_*') }} | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null"
                                 );
                                 let mut pcmd = tokio::process::Command::new(&ps_bin);
-                                pcmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &prov_ps])
-                                    .stdout(std::process::Stdio::null())
-                                    .stderr(std::process::Stdio::null())
-                                    .kill_on_drop(true)
-                                    .creation_flags(CREATE_NO_WINDOW);
-                                let _ = tokio::time::timeout(std::time::Duration::from_secs(15), pcmd.status()).await;
+                                pcmd.args([
+                                    "-NoProfile",
+                                    "-NonInteractive",
+                                    "-WindowStyle",
+                                    "Hidden",
+                                    "-Command",
+                                    &prov_ps,
+                                ])
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .kill_on_drop(true)
+                                .creation_flags(CREATE_NO_WINDOW);
+                                let _ = tokio::time::timeout(
+                                    std::time::Duration::from_secs(15),
+                                    pcmd.status(),
+                                )
+                                .await;
                             }
                         }
                         // SPEC §2.9: Force uninstall no longer bulk-cleans UWP Packages\<PFN> data.
@@ -4093,14 +4259,19 @@ async fn uninstall_with_identity(
                             message = "Paket zaten kaldırılmış (0x80073CF1).".into();
                         } else if err_low.contains("0x80073cf3") || err_low.contains("depend") {
                             error_kind = "uwp_dependency".into();
-                            message = "Bağımlılık hatası nedeniyle kaldırılamadı (0x80073CF3).".into();
+                            message =
+                                "Bağımlılık hatası nedeniyle kaldırılamadı (0x80073CF3).".into();
                         } else if is_non_removable {
                             error_kind = "uwp_protected".into();
                             message = "Bu uygulama Windows tarafından korunuyor (NonRemovable) ve kaldırılamaz.".into();
-                        } else if err_low.contains("0x80073d02") || err_low.contains("resources it modifies are currently in use") {
+                        } else if err_low.contains("0x80073d02")
+                            || err_low.contains("resources it modifies are currently in use")
+                        {
                             error_kind = "uwp_in_use".into();
                             message = "Uygulama şu anda kullanımda olduğu için kaldırılamadı (0x80073D02). Kapatıp tekrar deneyin.".into();
-                        } else if err_low.contains("access is denied") || err_low.contains("erişim engellendi") {
+                        } else if err_low.contains("access is denied")
+                            || err_low.contains("erişim engellendi")
+                        {
                             error_kind = "access_denied".into();
                             message = "Yönetici izni reddedildi. SweeperWin'i yönetici olarak çalıştırıp tekrar deneyin.".into();
                         } else {
@@ -4131,8 +4302,7 @@ async fn uninstall_with_identity(
             // live registry record immediately before deleting. Reject missing identity,
             // view mismatch, or modified/duplicated records.
             let live_inventory = desktop_inventory(true).await;
-            let Some(verified) =
-                verify_force_uninstall_target(identity, live_inventory.as_deref())
+            let Some(verified) = verify_force_uninstall_target(identity, live_inventory.as_deref())
             else {
                 error_kind = "unverified_identity".into();
                 message = "Kayıt kimliği doğrulanamadı veya yerel envanterde değişti; zorla kaldırma reddedildi.".into();
@@ -4179,7 +4349,9 @@ async fn uninstall_with_identity(
                 success = false;
                 bytes_freed = 0;
                 error_kind = "force_failed".into();
-                message = "Kayıt defteri anahtarı doğrulanamadı veya yedeklenemediği için silinemedi.".into();
+                message =
+                    "Kayıt defteri anahtarı doğrulanamadı veya yedeklenemediği için silinemedi."
+                        .into();
             }
         } else if program.is_broken {
             error_kind = "ghost_entry".into();
@@ -4201,9 +4373,7 @@ async fn uninstall_with_identity(
                 let steam_app_id = extract_steam_app_id(&program.id, uninst);
                 let manifest_candidates = steam_app_id
                     .as_deref()
-                    .map(|aid| {
-                        find_steam_manifest_paths(aid, &program.install_location, uninst)
-                    })
+                    .map(|aid| find_steam_manifest_paths(aid, &program.install_location, uninst))
                     .unwrap_or_default();
                 let initial_manifests: Vec<PathBuf> = manifest_candidates
                     .into_iter()
@@ -4219,7 +4389,8 @@ async fn uninstall_with_identity(
                             program.name, uninst, proto_url, initial_manifests
                         ),
                     );
-                    let explorer_bin = crate::windows_system::resolve_system32_binary("explorer.exe");
+                    let explorer_bin =
+                        crate::windows_system::resolve_system32_binary("explorer.exe");
                     let elevated = crate::windows_system::detect_windows_elevation().await;
                     if elevated {
                         let via_explorer = std::process::Command::new(&explorer_bin)
@@ -4264,7 +4435,9 @@ async fn uninstall_with_identity(
                     {
                         Ok(_) => true,
                         Err(e) if e.raw_os_error() == Some(740) => {
-                            match launch_elevated_uninstaller(&program.name, &exe, &args, None).await {
+                            match launch_elevated_uninstaller(&program.name, &exe, &args, None)
+                                .await
+                            {
                                 Ok((_, Some(code))) if is_uninstall_exit_code_cancelled(code) => {
                                     uac_cancelled = true;
                                     false
@@ -4364,7 +4537,8 @@ async fn uninstall_with_identity(
                             );
                             success = false;
                             error_kind = "cancelled".into();
-                            message = "Kaldırma beklemesi kullanıcı tarafından iptal edildi.".into();
+                            message =
+                                "Kaldırma beklemesi kullanıcı tarafından iptal edildi.".into();
                         }
                         UninstallWaitOutcome::TimedOut => {
                             crate::windows_system::log_local_error(
@@ -4380,14 +4554,19 @@ async fn uninstall_with_identity(
                         }
                     }
                 }
-            } else if let Some((raw_exe, raw_args, raw_tail)) = parse_uninstall_command_with_tail(uninst) {
+            } else if let Some((raw_exe, raw_args, raw_tail)) =
+                parse_uninstall_command_with_tail(uninst)
+            {
                 let exe = resolve_system_binary_path(&raw_exe, &program.arch);
                 let is_direct_msi = exe.to_ascii_lowercase().ends_with(".msi");
                 let is_msi_exec = is_direct_msi
                     || Path::new(&exe)
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .map(|n| n.eq_ignore_ascii_case("msiexec.exe") || n.eq_ignore_ascii_case("msiexec"))
+                        .map(|n| {
+                            n.eq_ignore_ascii_case("msiexec.exe")
+                                || n.eq_ignore_ascii_case("msiexec")
+                        })
                         .unwrap_or(false);
                 if !is_msi_exec
                     && !program.windows_installer
@@ -4512,7 +4691,9 @@ async fn uninstall_with_identity(
                             if reg_removed {
                                 success = true;
                                 exit_code = Some(1605);
-                                message = "Ürün zaten kaldırılmış (kod: 1605); hayalet kayıt temizlendi.".into();
+                                message =
+                                    "Ürün zaten kaldırılmış (kod: 1605); hayalet kayıt temizlendi."
+                                        .into();
                             } else {
                                 success = false;
                                 exit_code = Some(1605);
@@ -4565,7 +4746,15 @@ async fn uninstall_with_identity(
                             } else {
                                 std::time::Duration::from_secs(5)
                             };
-                            let uninstalled = wait_until_uninstalled(&program.id, Some(&exe), loc_opt, loc_existed_before, key_existed_before, grace).await;
+                            let uninstalled = wait_until_uninstalled(
+                                &program.id,
+                                Some(&exe),
+                                loc_opt,
+                                loc_existed_before,
+                                key_existed_before,
+                                grace,
+                            )
+                            .await;
                             crate::windows_system::log_local_error(
                                 "uninstaller",
                                 &format!(
@@ -4679,7 +4868,10 @@ async fn uninstall_with_identity(
             } else {
                 crate::windows_system::log_local_error(
                     "uninstaller",
-                    &format!("Failed parsing UninstallString for '{}': '{}'", program.name, uninst),
+                    &format!(
+                        "Failed parsing UninstallString for '{}': '{}'",
+                        program.name, uninst
+                    ),
                 );
                 error_kind = "ghost_entry".into();
                 message = "Kaldırma komutu ayrıştırılamadı (Kırık / Hayalet Kayıt).".into();

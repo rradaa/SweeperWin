@@ -370,8 +370,7 @@ impl RegistryProgressTracker {
                 && matches!(
                     state,
                     RegistryProgressState::Queued | RegistryProgressState::Running
-                )
-            {
+                ) {
                 RegistryProgressState::Cancelling
             } else {
                 state
@@ -772,17 +771,10 @@ pub trait RegistryTx: Send {
         cancel: &AtomicBool,
     ) -> Result<(), RegistryError>;
     /// Creates a brand-new key strictly; returns `Err(RegistryError::Changed)` if the key already exists.
-    fn create_key(
-        &mut self,
-        key: &RegKeyId,
-        class_name: Option<&str>,
-    ) -> Result<(), RegistryError>;
+    fn create_key(&mut self, key: &RegKeyId, class_name: Option<&str>)
+        -> Result<(), RegistryError>;
     fn set_value(&mut self, key: &RegKeyId, value: &RawRegValue) -> Result<(), RegistryError>;
-    fn set_security_descriptor(
-        &mut self,
-        key: &RegKeyId,
-        sd: &[u8],
-    ) -> Result<(), RegistryError>;
+    fn set_security_descriptor(&mut self, key: &RegKeyId, sd: &[u8]) -> Result<(), RegistryError>;
     fn commit(self: Box<Self>) -> Result<(), RegistryError>;
     fn rollback(self: Box<Self>) -> Result<(), RegistryError>;
 }
@@ -812,7 +804,11 @@ pub fn is_sensitive_value_name(name: &str) -> bool {
 }
 
 /// Maps `Hive` + `sid` to a privacy-safe SID label for UI display.
-pub fn format_sid_label(hive: Hive, sid: Option<&str>, current_sid: Option<&str>) -> Option<String> {
+pub fn format_sid_label(
+    hive: Hive,
+    sid: Option<&str>,
+    current_sid: Option<&str>,
+) -> Option<String> {
     match hive {
         Hive::Hkcu => Some("Oturum kullanıcısı".to_string()),
         Hive::Hklm => None,

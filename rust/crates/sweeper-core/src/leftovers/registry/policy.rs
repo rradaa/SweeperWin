@@ -120,10 +120,7 @@ pub fn evaluate_registry_policy(
         .trim_matches('\\')
         .replace('/', "\\")
         .to_ascii_lowercase();
-    if norm.is_empty()
-        || norm.contains('\0')
-        || norm.contains("..")
-        || norm.contains("wow6432node")
+    if norm.is_empty() || norm.contains('\0') || norm.contains("..") || norm.contains("wow6432node")
     {
         return PolicyDecision::report_only("invalid_or_double_wow_path");
     }
@@ -207,7 +204,9 @@ pub fn evaluate_registry_policy(
     }
 
     // Row B: Exact `Software\Microsoft\Windows\CurrentVersion\Uninstall\<id>`
-    if let Some(id_seg) = norm.strip_prefix("software\\microsoft\\windows\\currentversion\\uninstall\\") {
+    if let Some(id_seg) =
+        norm.strip_prefix("software\\microsoft\\windows\\currentversion\\uninstall\\")
+    {
         // Must be a direct single child key under Uninstall.
         if id_seg.is_empty() || id_seg.contains('\\') {
             return PolicyDecision::report_only("uninstall_nested_or_root_denied");
@@ -285,8 +284,9 @@ pub fn evaluate_registry_policy(
             // `Software\<vendor>\<product>...`: require publisher + product match when publisher is known.
             let seg2 = segments.get(2).copied().unwrap_or("");
             let vendor_matches = !norm_pub.is_empty() && seg1.eq_ignore_ascii_case(&norm_pub);
-            let direct_product_ns =
-                norm_pub.is_empty() && !norm_prog.is_empty() && seg1.eq_ignore_ascii_case(&norm_prog);
+            let direct_product_ns = norm_pub.is_empty()
+                && !norm_prog.is_empty()
+                && seg1.eq_ignore_ascii_case(&norm_prog);
             if vendor_matches {
                 if norm_prog.is_empty() || !seg2.eq_ignore_ascii_case(&norm_prog) {
                     return PolicyDecision::report_only("shared_or_sibling_branch_denied");

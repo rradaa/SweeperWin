@@ -346,7 +346,12 @@ pub fn run_deep_walk(
     let target_exes: HashSet<String> = cfg
         .executables
         .iter()
-        .map(|e| e.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase())
+        .map(|e| {
+            e.trim()
+                .trim_matches('"')
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+        })
         .filter(|e| !e.is_empty())
         .collect();
     let mut target_guids: HashSet<String> = HashSet::new();
@@ -412,7 +417,10 @@ pub fn run_deep_walk(
                 view,
                 access_view,
                 subkey: (*seed).to_string(),
-                subkey_utf16: seed.split('\\').map(|s| s.encode_utf16().collect()).collect(),
+                subkey_utf16: seed
+                    .split('\\')
+                    .map(|s| s.encode_utf16().collect())
+                    .collect(),
             };
             walk_subtree(
                 backend,
@@ -490,11 +498,8 @@ pub fn run_deep_walk(
                     let is_current = current_sid
                         .as_deref()
                         .is_some_and(|cs| cs.eq_ignore_ascii_case(&sid));
-                    let sid_label = super::format_sid_label(
-                        Hive::Hku,
-                        Some(&sid),
-                        current_sid.as_deref(),
-                    );
+                    let sid_label =
+                        super::format_sid_label(Hive::Hku, Some(&sid), current_sid.as_deref());
                     let hive = if is_current { Hive::Hkcu } else { Hive::Hku };
                     let root_sid = if is_current { None } else { Some(sid.clone()) };
                     let mut cov = RegistryCoverage {
@@ -519,7 +524,10 @@ pub fn run_deep_walk(
                             view: View::Shared,
                             access_view: AccessView::Native,
                             subkey: (*seed).to_string(),
-                            subkey_utf16: seed.split('\\').map(|s| s.encode_utf16().collect()).collect(),
+                            subkey_utf16: seed
+                                .split('\\')
+                                .map(|s| s.encode_utf16().collect())
+                                .collect(),
                         };
                         walk_subtree(
                             backend,
@@ -564,10 +572,9 @@ pub fn run_deep_walk(
                     }
                     // On 64-bit Windows, walk redirected user Classes roots in BOTH X64 and X86 views.
                     if backend.is_64bit_os() && !cancel.load(Ordering::Acquire) {
-                        for &(cls_view, cls_access) in &[
-                            (View::X64, AccessView::X64),
-                            (View::X86, AccessView::X86),
-                        ] {
+                        for &(cls_view, cls_access) in
+                            &[(View::X64, AccessView::X64), (View::X86, AccessView::X86)]
+                        {
                             if cancel.load(Ordering::Acquire) {
                                 cov.state = RegistryCoverageState::Cancelled;
                                 break;
@@ -715,199 +722,206 @@ pub fn run_deep_walk(
     let mut spill_read_failed = false;
     let mut findings: Vec<RegistryFinding> = Vec::new();
     let chunk_size = cfg.spill_threshold_entries.clamp(64, 4096);
-    let merge_cancelled = store.stream_chunks(chunk_size, cancel, |chunk| {
-        for (target, mut acc) in chunk {
-            if cancel.load(Ordering::Acquire) {
-                return false;
-            }
-            // Attach correlation chain evidence if reachable from verified seed GUIDs
-            for (node, chain) in &resolved_chains {
-                if acc.related_guids.contains(node) && chain.len() > 1 {
-                    acc.evidence.push(make_evidence(
-                        "component_chain",
-                        RegistryEvidenceField::Registration,
-                        node,
-                        "component_chain",
-                        chain.clone(),
-                        PTS_COMPONENT_CHAIN,
-                        "verified_component_chain",
-                        true,
-                    ));
+    let merge_cancelled = store.stream_chunks(
+        chunk_size,
+        cancel,
+        |chunk| {
+            for (target, mut acc) in chunk {
+                if cancel.load(Ordering::Acquire) {
+                    return false;
                 }
-            }
-
-            let (score, confidence, family_count, has_direct_65) =
-                score_registry_evidence(&acc.evidence);
-            if score == 0 {
-                continue;
-            }
-
-            let (key, value_name) = match &target {
-                Target::Reg { key, value } => (key, value.as_deref()),
-                _ => continue,
-            };
-            let display_guard = match value_name {
-                Some("") => format!("{}::(Varsayılan)", key.display_path()),
-                Some(vn) => format!("{}::{vn}", key.display_path()),
-                None => key.display_path(),
-            };
-            if crate::programs::is_protected_launcher_registry_path(
-                &display_guard,
-                &cfg.program_name,
-                &cfg.program_id,
-            ) {
-                continue;
-            }
-
-            let target_scope_complete =
-                is_target_scope_complete(&coverage, key, current_sid.as_deref());
-
-            let is_tree_candidate = value_name.is_none();
-            let tree_manifest = if is_tree_candidate && has_direct_65 && score >= 90 {
-                capture_tree_manifest(backend, key, cancel).ok()
-            } else {
-                None
-            };
-
-            // Strict vendor + product root verification: reject ANY shared/generic segment
-            // (blocks `Software\Sync\Profiles`) and foreign vendor with same product name.
-            let norm_sub = key.subkey.trim_matches('\\').to_ascii_lowercase();
-            let segs: Vec<&str> = norm_sub.split('\\').filter(|s| !s.is_empty()).collect();
-            let any_shared_seg = segs.len() >= 2
-                && segs[1..].iter().any(|s| is_shared_branch_segment(s));
-            let matches_pre_reg = cfg.pre_uninstall_registration.as_ref().is_some_and(|reg| {
-                reg.view == key.view
-                    && reg
-                        .subkey
-                        .trim_matches('\\')
-                        .eq_ignore_ascii_case(key.subkey.trim_matches('\\'))
-            });
-            let norm_prog = cfg.program_name.trim().to_ascii_lowercase();
-            let norm_pub = cfg.publisher.trim().to_ascii_lowercase();
-            let matches_dedicated_root = !any_shared_seg
-                && segs.first() == Some(&"software")
-                && match segs.len() {
-                    2 => {
-                        !norm_prog.is_empty()
-                            && segs[1] == norm_prog
-                            && (norm_pub.is_empty() || segs[1] != norm_pub)
+                // Attach correlation chain evidence if reachable from verified seed GUIDs
+                for (node, chain) in &resolved_chains {
+                    if acc.related_guids.contains(node) && chain.len() > 1 {
+                        acc.evidence.push(make_evidence(
+                            "component_chain",
+                            RegistryEvidenceField::Registration,
+                            node,
+                            "component_chain",
+                            chain.clone(),
+                            PTS_COMPONENT_CHAIN,
+                            "verified_component_chain",
+                            true,
+                        ));
                     }
-                    3.. => {
-                        (!norm_pub.is_empty()
-                            && segs[1] == norm_pub
-                            && !norm_prog.is_empty()
-                            && segs[2] == norm_prog)
-                            || (norm_pub.is_empty() && !norm_prog.is_empty() && segs[1] == norm_prog)
-                    }
-                    _ => false,
+                }
+
+                let (score, confidence, family_count, has_direct_65) =
+                    score_registry_evidence(&acc.evidence);
+                if score == 0 {
+                    continue;
+                }
+
+                let (key, value_name) = match &target {
+                    Target::Reg { key, value } => (key, value.as_deref()),
+                    _ => continue,
                 };
-            let product_root_verified = matches_pre_reg || matches_dedicated_root;
-
-            // NEVER derive known_rel_paths from the live tree being audited!
-            // Use ONLY independent pre-uninstall inventory (plus trusted Uninstall schema for exact Uninstall\<id>).
-            let known_rel_paths: HashSet<String> = cfg
-                .pre_uninstall_known_tree_keys
-                .get(&norm_sub)
-                .cloned()
-                .unwrap_or_default();
-            let mut known_value_names: HashSet<String> = cfg
-                .pre_uninstall_known_values
-                .get(&norm_sub)
-                .cloned()
-                .unwrap_or_default();
-            if norm_sub.starts_with(r"software\microsoft\windows\currentversion\uninstall\") {
-                known_value_names.extend(trusted_uninstall_schema_values());
-            }
-
-            let (has_foreign_child, has_sensitive_data) = match &tree_manifest {
-                Some(m) => {
-                    let audit = audit_tree_manifest(
-                        m,
-                        &cfg.install_location,
-                        &cfg.executables,
-                        &known_rel_paths,
-                        &known_value_names,
-                    );
-                    (
-                        acc.has_foreign_child || audit.has_foreign_or_unknown_child,
-                        acc.has_sensitive_data || audit.has_sensitive_or_user_data,
-                    )
+                let display_guard = match value_name {
+                    Some("") => format!("{}::(Varsayılan)", key.display_path()),
+                    Some(vn) => format!("{}::{vn}", key.display_path()),
+                    None => key.display_path(),
+                };
+                if crate::programs::is_protected_launcher_registry_path(
+                    &display_guard,
+                    &cfg.program_name,
+                    &cfg.program_id,
+                ) {
+                    continue;
                 }
-                None => (acc.has_foreign_child, acc.has_sensitive_data),
-            };
 
-            let requested_op = if is_tree_candidate {
-                RegistryOperation::DeleteTree
-            } else {
-                RegistryOperation::DeleteValue
-            };
+                let target_scope_complete =
+                    is_target_scope_complete(&coverage, key, current_sid.as_deref());
 
-            let ctx = PolicyContext {
-                current_user_sid: current_sid.as_deref(),
-                pre_uninstall_verified: cfg.pre_uninstall_verified,
-                pre_uninstall_registration: cfg.pre_uninstall_registration.as_ref(),
-                inventory_complete: cfg.inventory_complete,
-                has_active_conflict: cfg.has_active_conflict,
-                has_shared_client: acc.has_shared_client,
-                is_reinstalled: cfg.has_active_conflict,
-                is_msi_product: cfg.is_msi_product,
-                is_system_component: cfg.is_system_component,
-                is_protected_launcher: cfg.is_protected_launcher,
-                program_publisher: &cfg.publisher,
-                program_name: &cfg.program_name,
-                target_has_direct_65_evidence: has_direct_65,
-                independent_family_count: family_count,
-                score,
-                confidence,
-                ownership_scope_complete: target_scope_complete,
-                value_is_exclusive_single_owner: acc.exclusive_value,
-                is_direct_single_program_command: acc.is_direct_single_command,
-                product_root_verified,
-                tree_manifest: tree_manifest.as_ref(),
-                tree_has_foreign_or_unknown_child: has_foreign_child,
-                tree_has_sensitive_or_user_data: has_sensitive_data,
-                uninstall_absence_proven: cfg.uninstall_succeeded
-                    && cfg.uninstall_absence_proven
-                    && !cfg.has_active_conflict,
-            };
+                let is_tree_candidate = value_name.is_none();
+                let tree_manifest = if is_tree_candidate && has_direct_65 && score >= 90 {
+                    capture_tree_manifest(backend, key, cancel).ok()
+                } else {
+                    None
+                };
 
-            let decision = evaluate_registry_policy(key, value_name, requested_op, &ctx);
-            let mut risks = acc.risks;
-            if !decision.selectable {
-                risks.push(format!("Yalnızca rapor ({})", decision.reason_code));
+                // Strict vendor + product root verification: reject ANY shared/generic segment
+                // (blocks `Software\Sync\Profiles`) and foreign vendor with same product name.
+                let norm_sub = key.subkey.trim_matches('\\').to_ascii_lowercase();
+                let segs: Vec<&str> = norm_sub.split('\\').filter(|s| !s.is_empty()).collect();
+                let any_shared_seg =
+                    segs.len() >= 2 && segs[1..].iter().any(|s| is_shared_branch_segment(s));
+                let matches_pre_reg = cfg.pre_uninstall_registration.as_ref().is_some_and(|reg| {
+                    reg.view == key.view
+                        && reg
+                            .subkey
+                            .trim_matches('\\')
+                            .eq_ignore_ascii_case(key.subkey.trim_matches('\\'))
+                });
+                let norm_prog = cfg.program_name.trim().to_ascii_lowercase();
+                let norm_pub = cfg.publisher.trim().to_ascii_lowercase();
+                let matches_dedicated_root = !any_shared_seg
+                    && segs.first() == Some(&"software")
+                    && match segs.len() {
+                        2 => {
+                            !norm_prog.is_empty()
+                                && segs[1] == norm_prog
+                                && (norm_pub.is_empty() || segs[1] != norm_pub)
+                        }
+                        3.. => {
+                            (!norm_pub.is_empty()
+                                && segs[1] == norm_pub
+                                && !norm_prog.is_empty()
+                                && segs[2] == norm_prog)
+                                || (norm_pub.is_empty()
+                                    && !norm_prog.is_empty()
+                                    && segs[1] == norm_prog)
+                        }
+                        _ => false,
+                    };
+                let product_root_verified = matches_pre_reg || matches_dedicated_root;
+
+                // NEVER derive known_rel_paths from the live tree being audited!
+                // Use ONLY independent pre-uninstall inventory (plus trusted Uninstall schema for exact Uninstall\<id>).
+                let known_rel_paths: HashSet<String> = cfg
+                    .pre_uninstall_known_tree_keys
+                    .get(&norm_sub)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut known_value_names: HashSet<String> = cfg
+                    .pre_uninstall_known_values
+                    .get(&norm_sub)
+                    .cloned()
+                    .unwrap_or_default();
+                if norm_sub.starts_with(r"software\microsoft\windows\currentversion\uninstall\") {
+                    known_value_names.extend(trusted_uninstall_schema_values());
+                }
+
+                let (has_foreign_child, has_sensitive_data) = match &tree_manifest {
+                    Some(m) => {
+                        let audit = audit_tree_manifest(
+                            m,
+                            &cfg.install_location,
+                            &cfg.executables,
+                            &known_rel_paths,
+                            &known_value_names,
+                        );
+                        (
+                            acc.has_foreign_child || audit.has_foreign_or_unknown_child,
+                            acc.has_sensitive_data || audit.has_sensitive_or_user_data,
+                        )
+                    }
+                    None => (acc.has_foreign_child, acc.has_sensitive_data),
+                };
+
+                let requested_op = if is_tree_candidate {
+                    RegistryOperation::DeleteTree
+                } else {
+                    RegistryOperation::DeleteValue
+                };
+
+                let ctx = PolicyContext {
+                    current_user_sid: current_sid.as_deref(),
+                    pre_uninstall_verified: cfg.pre_uninstall_verified,
+                    pre_uninstall_registration: cfg.pre_uninstall_registration.as_ref(),
+                    inventory_complete: cfg.inventory_complete,
+                    has_active_conflict: cfg.has_active_conflict,
+                    has_shared_client: acc.has_shared_client,
+                    is_reinstalled: cfg.has_active_conflict,
+                    is_msi_product: cfg.is_msi_product,
+                    is_system_component: cfg.is_system_component,
+                    is_protected_launcher: cfg.is_protected_launcher,
+                    program_publisher: &cfg.publisher,
+                    program_name: &cfg.program_name,
+                    target_has_direct_65_evidence: has_direct_65,
+                    independent_family_count: family_count,
+                    score,
+                    confidence,
+                    ownership_scope_complete: target_scope_complete,
+                    value_is_exclusive_single_owner: acc.exclusive_value,
+                    is_direct_single_program_command: acc.is_direct_single_command,
+                    product_root_verified,
+                    tree_manifest: tree_manifest.as_ref(),
+                    tree_has_foreign_or_unknown_child: has_foreign_child,
+                    tree_has_sensitive_or_user_data: has_sensitive_data,
+                    uninstall_absence_proven: cfg.uninstall_succeeded
+                        && cfg.uninstall_absence_proven
+                        && !cfg.has_active_conflict,
+                };
+
+                let decision = evaluate_registry_policy(key, value_name, requested_op, &ctx);
+                let mut risks = acc.risks;
+                if !decision.selectable {
+                    risks.push(format!("Yalnızca rapor ({})", decision.reason_code));
+                }
+
+                let (child_key_count, value_count, final_digest) = match &tree_manifest {
+                    Some(m) => (m.key_count.saturating_sub(1), m.value_count, m.digest),
+                    None => (acc.child_key_count, acc.value_count, acc.digest),
+                };
+
+                findings.push(RegistryFinding {
+                    target,
+                    evidence: acc.evidence,
+                    risks,
+                    score,
+                    confidence,
+                    operation: decision.operation,
+                    selectable: decision.selectable,
+                    digest: final_digest,
+                    owner_id: Some(cfg.program_id.clone()),
+                    coverage_refs: acc.coverage_refs,
+                    child_key_count,
+                    value_count,
+                    value_type: acc.value_type,
+                    tree_manifest,
+                    has_shared_client: acc.has_shared_client,
+                    value_is_exclusive_single_owner: acc.exclusive_value,
+                    is_direct_single_program_command: acc.is_direct_single_command,
+                    ownership_scope_complete: target_scope_complete,
+                    product_root_verified,
+                    known_rel_paths,
+                    known_value_names,
+                });
             }
-
-            let (child_key_count, value_count, final_digest) = match &tree_manifest {
-                Some(m) => (m.key_count.saturating_sub(1), m.value_count, m.digest),
-                None => (acc.child_key_count, acc.value_count, acc.digest),
-            };
-
-            findings.push(RegistryFinding {
-                target,
-                evidence: acc.evidence,
-                risks,
-                score,
-                confidence,
-                operation: decision.operation,
-                selectable: decision.selectable,
-                digest: final_digest,
-                owner_id: Some(cfg.program_id.clone()),
-                coverage_refs: acc.coverage_refs,
-                child_key_count,
-                value_count,
-                value_type: acc.value_type,
-                tree_manifest,
-                has_shared_client: acc.has_shared_client,
-                value_is_exclusive_single_owner: acc.exclusive_value,
-                is_direct_single_program_command: acc.is_direct_single_command,
-                ownership_scope_complete: target_scope_complete,
-                product_root_verified,
-                known_rel_paths,
-                known_value_names,
-            });
-        }
-        true
-    }, &mut spill_read_failed);
+            true
+        },
+        &mut spill_read_failed,
+    );
 
     if spill_read_failed {
         let mut cov = RegistryCoverage {
@@ -953,13 +967,15 @@ pub fn run_deep_walk(
             .then_with(|| a.target.cmp(&b.target))
     });
 
-    let worst = coverage.iter().fold(RegistryCoverageState::Complete, |acc, c| {
-        if c.state == RegistryCoverageState::Excluded {
-            acc
-        } else {
-            acc.worst(c.state)
-        }
-    });
+    let worst = coverage
+        .iter()
+        .fold(RegistryCoverageState::Complete, |acc, c| {
+            if c.state == RegistryCoverageState::Excluded {
+                acc
+            } else {
+                acc.worst(c.state)
+            }
+        });
     let final_state = match worst {
         RegistryCoverageState::Complete => RegistryProgressState::Completed,
         RegistryCoverageState::Cancelled => RegistryProgressState::Cancelled,
@@ -991,7 +1007,8 @@ fn is_target_scope_complete(
             continue;
         }
         // Any non-complete HKLM\SOFTWARE scope impacts ownership verification globally.
-        if c.root.eq_ignore_ascii_case(r"HKLM\SOFTWARE") && c.state != RegistryCoverageState::Complete
+        if c.root.eq_ignore_ascii_case(r"HKLM\SOFTWARE")
+            && c.state != RegistryCoverageState::Complete
         {
             return false;
         }
@@ -1069,7 +1086,12 @@ impl SpillableCandidateStore {
         }
     }
 
-    fn record(&mut self, target: Target, mut update: impl FnMut(&mut CandidateAccum), cov: &mut RegistryCoverage) {
+    fn record(
+        &mut self,
+        target: Target,
+        mut update: impl FnMut(&mut CandidateAccum),
+        cov: &mut RegistryCoverage,
+    ) {
         if self.in_memory.contains_key(&target) || self.in_memory.len() < self.spill_threshold {
             let acc = self.in_memory.entry(target).or_default();
             update(acc);
@@ -1132,10 +1154,9 @@ impl SpillableCandidateStore {
                 return true;
             }
             chunk.insert(t, acc);
-            if chunk.len() >= chunk_cap
-                && !on_chunk(std::mem::take(&mut chunk)) {
-                    return true;
-                }
+            if chunk.len() >= chunk_cap && !on_chunk(std::mem::take(&mut chunk)) {
+                return true;
+            }
         }
         if !chunk.is_empty() {
             if cancel.load(Ordering::Acquire) {
@@ -1170,11 +1191,11 @@ impl SpillableCandidateStore {
                             Ok((t, acc)) => {
                                 let entry = chunk.entry(t).or_default();
                                 Self::merge_accum(entry, acc);
-                                if chunk.len() >= chunk_cap
-                                    && !on_chunk(std::mem::take(&mut chunk)) {
-                                        let _ = std::fs::remove_file(&path);
-                                        return true;
-                                    }
+                                if chunk.len() >= chunk_cap && !on_chunk(std::mem::take(&mut chunk))
+                                {
+                                    let _ = std::fs::remove_file(&path);
+                                    return true;
+                                }
                             }
                             Err(_) => {
                                 *had_error = true;
@@ -1273,7 +1294,9 @@ fn walk_subtree(
         };
 
         cov.keys_visited = cov.keys_visited.saturating_add(1);
-        cov.values_visited = cov.values_visited.saturating_add(snapshot.values.len() as u64);
+        cov.values_visited = cov
+            .values_visited
+            .saturating_add(snapshot.values.len() as u64);
         tracker.update_counts(
             Some(&cur.subkey),
             Some(cur.access_view),
@@ -1290,17 +1313,21 @@ fn walk_subtree(
         // Evaluate MSI Installer component sharing (2+ distinct client ProductCodes -> mark shared!).
         let norm_cur_sub = cur.subkey.to_ascii_lowercase();
         if norm_cur_sub.contains(r"\installer\components\")
-            || norm_cur_sub.contains(r"\installer\userdata\") && norm_cur_sub.contains(r"\components\")
+            || norm_cur_sub.contains(r"\installer\userdata\")
+                && norm_cur_sub.contains(r"\components\")
         {
             let mut client_guids: HashSet<String> = HashSet::new();
             for v in &values {
-                if let Some(g) = normalize_guid(&v.name).or_else(|| decode_msi_packed_guid(&v.name)) {
+                if let Some(g) = normalize_guid(&v.name).or_else(|| decode_msi_packed_guid(&v.name))
+                {
                     client_guids.insert(g.clone());
                     graph.add_edge(&g, "msi_component", &norm_cur_sub, true);
                 }
             }
             if client_guids.len() >= 2
-                || client_guids.iter().any(|g| !target_guids.is_empty() && !target_guids.contains(g))
+                || client_guids
+                    .iter()
+                    .any(|g| !target_guids.is_empty() && !target_guids.contains(g))
             {
                 graph.mark_shared(&norm_cur_sub);
                 for g in &client_guids {
@@ -1313,7 +1340,8 @@ fn walk_subtree(
                             key_target,
                             |acc| {
                                 acc.has_shared_client = true;
-                                acc.risks.push("Ortak MSI bileşeni (çoklu istemci)".to_string());
+                                acc.risks
+                                    .push("Ortak MSI bileşeni (çoklu istemci)".to_string());
                             },
                             cov,
                         );
@@ -1432,8 +1460,7 @@ fn inspect_key_name(
                 }
             }
         }
-        if !cfg.program_name.trim().is_empty()
-            && seg.eq_ignore_ascii_case(cfg.program_name.trim())
+        if !cfg.program_name.trim().is_empty() && seg.eq_ignore_ascii_case(cfg.program_name.trim())
         {
             evs.push(make_evidence(
                 "exact_name",
@@ -1445,8 +1472,7 @@ fn inspect_key_name(
                 "exact_product_name",
                 true,
             ));
-        } else if !cfg.publisher.trim().is_empty()
-            && seg.eq_ignore_ascii_case(cfg.publisher.trim())
+        } else if !cfg.publisher.trim().is_empty() && seg.eq_ignore_ascii_case(cfg.publisher.trim())
         {
             evs.push(make_evidence(
                 "publisher",
@@ -1602,7 +1628,8 @@ fn inspect_value(
                         // Direct command match
                         if let Some(parsed) = parse_windows_command(&text) {
                             if !parsed.is_carrier {
-                                let exe_low = parsed.executable.replace('/', "\\").to_ascii_lowercase();
+                                let exe_low =
+                                    parsed.executable.replace('/', "\\").to_ascii_lowercase();
                                 if target_exes.contains(&exe_low) {
                                     evs.push(make_evidence(
                                         "direct_exe",
@@ -1619,7 +1646,10 @@ fn inspect_value(
                                         is_direct_single_command = true;
                                     }
                                 } else if !cfg.install_location.is_empty()
-                                    && path_matches_boundary(&cfg.install_location, &parsed.executable)
+                                    && path_matches_boundary(
+                                        &cfg.install_location,
+                                        &parsed.executable,
+                                    )
                                 {
                                     evs.push(make_evidence(
                                         "install_root",
@@ -1649,7 +1679,9 @@ fn inspect_value(
                         }
 
                         // GUID match in data
-                        if let Some(g) = normalize_guid(&text).or_else(|| decode_msi_packed_guid(&text)) {
+                        if let Some(g) =
+                            normalize_guid(&text).or_else(|| decode_msi_packed_guid(&text))
+                        {
                             if target_guids.contains(&g) {
                                 related_guids.insert(g.clone());
                                 graph.add_edge(&g, "reg_value", &key.subkey, true);
@@ -1714,7 +1746,11 @@ fn inspect_value(
         key: key.clone(),
         value: Some(val.name.clone()),
     };
-    let unique_id = format!("V|{}::{}", key.display_path().to_ascii_lowercase(), val.name);
+    let unique_id = format!(
+        "V|{}::{}",
+        key.display_path().to_ascii_lowercase(),
+        val.name
+    );
     if found_keys.insert(unique_id) {
         tracker.update_counts(None, None, 0, 0, 1, 0, false);
     }
@@ -1756,7 +1792,12 @@ fn inspect_value(
         };
         let key_evs: Vec<RegistryEvidence> = evs
             .iter()
-            .filter(|e| matches!(e.family.as_str(), "direct_exe" | "direct_reg_id" | "install_root") && e.verified)
+            .filter(|e| {
+                matches!(
+                    e.family.as_str(),
+                    "direct_exe" | "direct_reg_id" | "install_root"
+                ) && e.verified
+            })
             .cloned()
             .collect();
         if !key_evs.is_empty() || value_has_mixed_or_corrupt {
@@ -1850,10 +1891,15 @@ fn scan_services_restricted(
             cov.values_visited = cov.values_visited.saturating_add(1);
             if let Ok(strs) = decode_utf16_strings(img.reg_type, &img.bytes) {
                 if let Some(first) = strs.first() {
-                    let expanded = backend.expand_env_for_sid(None, first).unwrap_or_else(|| first.clone());
-                    let matched = parse_windows_command(&expanded)
-                        .is_some_and(|p| !p.is_carrier && target_exes.contains(&p.executable.replace('/', "\\").to_ascii_lowercase()))
-                        || (!cfg.install_location.is_empty() && path_matches_boundary(&cfg.install_location, &expanded));
+                    let expanded = backend
+                        .expand_env_for_sid(None, first)
+                        .unwrap_or_else(|| first.clone());
+                    let matched = parse_windows_command(&expanded).is_some_and(|p| {
+                        !p.is_carrier
+                            && target_exes
+                                .contains(&p.executable.replace('/', "\\").to_ascii_lowercase())
+                    }) || (!cfg.install_location.is_empty()
+                        && path_matches_boundary(&cfg.install_location, &expanded));
                     if matched {
                         let target = Target::Reg {
                             key: svc_key.clone(),
@@ -1861,7 +1907,15 @@ fn scan_services_restricted(
                         };
                         let uid = format!("SVC|{}", svc.name.to_ascii_lowercase());
                         if found_keys.insert(uid) {
-                            tracker.update_counts(Some(&svc_key.subkey), Some(AccessView::Native), 0, 0, 1, 0, false);
+                            tracker.update_counts(
+                                Some(&svc_key.subkey),
+                                Some(AccessView::Native),
+                                0,
+                                0,
+                                1,
+                                0,
+                                false,
+                            );
                         }
                         let cov_root = cov.root.clone();
                         let vdig = value_digest(img.reg_type, &img.bytes);
@@ -1880,7 +1934,8 @@ fn scan_services_restricted(
                                     "service_match_report_only",
                                     true,
                                 ));
-                                acc.risks.push("Servis kayıtları yalnızca raporlanır".to_string());
+                                acc.risks
+                                    .push("Servis kayıtları yalnızca raporlanır".to_string());
                                 acc.digest = vdig;
                                 acc.value_type = Some(vlabel.clone());
                                 acc.coverage_refs.push(cov_root.clone());
@@ -1908,8 +1963,12 @@ fn scan_services_restricted(
             cov.values_visited = cov.values_visited.saturating_add(1);
             if let Ok(strs) = decode_utf16_strings(dll.reg_type, &dll.bytes) {
                 if let Some(first) = strs.first() {
-                    let expanded = backend.expand_env_for_sid(None, first).unwrap_or_else(|| first.clone());
-                    if !cfg.install_location.is_empty() && path_matches_boundary(&cfg.install_location, &expanded) {
+                    let expanded = backend
+                        .expand_env_for_sid(None, first)
+                        .unwrap_or_else(|| first.clone());
+                    if !cfg.install_location.is_empty()
+                        && path_matches_boundary(&cfg.install_location, &expanded)
+                    {
                         let target = Target::Reg {
                             key: params_key.clone(),
                             value: Some("ServiceDll".to_string()),
@@ -1931,7 +1990,8 @@ fn scan_services_restricted(
                                     "service_dll_report_only",
                                     true,
                                 ));
-                                acc.risks.push("Servis DLL kayıtları yalnızca raporlanır".to_string());
+                                acc.risks
+                                    .push("Servis DLL kayıtları yalnızca raporlanır".to_string());
                                 acc.digest = vdig;
                                 acc.value_type = Some(vlabel.clone());
                                 acc.coverage_refs.push(cov_root.clone());
@@ -2005,7 +2065,12 @@ pub fn run_walk_on_roots(
     let target_exes: HashSet<String> = cfg
         .executables
         .iter()
-        .map(|e| e.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase())
+        .map(|e| {
+            e.trim()
+                .trim_matches('"')
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+        })
         .filter(|e| !e.is_empty())
         .collect();
     let mut target_guids: HashSet<String> = HashSet::new();
@@ -2104,13 +2169,17 @@ pub fn run_walk_on_roots(
                 let segs: Vec<&str> = norm_sub.split('\\').filter(|s| !s.is_empty()).collect();
                 let norm_prog = cfg.program_name.trim().to_ascii_lowercase();
                 let norm_pub = cfg.publisher.trim().to_ascii_lowercase();
-                let product_root_verified = cfg.pre_uninstall_registration.as_ref().is_some_and(|reg| {
-                    reg.view == key.view
-                        && reg.subkey.trim_matches('\\').eq_ignore_ascii_case(key.subkey.trim_matches('\\'))
-                }) || (segs.first() == Some(&"software")
-                    && segs.len() >= 3
-                    && segs[1] == norm_pub
-                    && segs[2] == norm_prog);
+                let product_root_verified =
+                    cfg.pre_uninstall_registration.as_ref().is_some_and(|reg| {
+                        reg.view == key.view
+                            && reg
+                                .subkey
+                                .trim_matches('\\')
+                                .eq_ignore_ascii_case(key.subkey.trim_matches('\\'))
+                    }) || (segs.first() == Some(&"software")
+                        && segs.len() >= 3
+                        && segs[1] == norm_pub
+                        && segs[2] == norm_prog);
 
                 let known_rel_paths = cfg
                     .pre_uninstall_known_tree_keys
@@ -2169,7 +2238,8 @@ pub fn run_walk_on_roots(
                     tree_manifest: tree_manifest.as_ref(),
                     tree_has_foreign_or_unknown_child: has_foreign_child,
                     tree_has_sensitive_or_user_data: has_sensitive_data,
-                    uninstall_absence_proven: cfg.uninstall_succeeded && cfg.uninstall_absence_proven,
+                    uninstall_absence_proven: cfg.uninstall_succeeded
+                        && cfg.uninstall_absence_proven,
                 };
                 let decision = evaluate_registry_policy(key, value.as_deref(), op, &ctx);
                 let (child_key_count, value_count, final_digest) = match &tree_manifest {

@@ -64,7 +64,12 @@ pub enum ResolvedLanguage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
-    #[serde(rename = "siyah", alias = "dark", alias = "monochrome", alias = "system")]
+    #[serde(
+        rename = "siyah",
+        alias = "dark",
+        alias = "monochrome",
+        alias = "system"
+    )]
     Siyah,
     #[serde(rename = "mavi", alias = "blue")]
     Mavi,

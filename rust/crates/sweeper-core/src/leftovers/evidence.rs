@@ -72,7 +72,12 @@ pub(super) fn unique_total_bytes(items: &[LeftoverItem]) -> u64 {
     // Directories first so child files already accounted for under a directory are skipped.
     let mut fs_items: Vec<&LeftoverItem> = items
         .iter()
-        .filter(|i| matches!(i.category, LeftoverCategory::FileSystem | LeftoverCategory::Shortcut))
+        .filter(|i| {
+            matches!(
+                i.category,
+                LeftoverCategory::FileSystem | LeftoverCategory::Shortcut
+            )
+        })
         .collect();
     fs_items.sort_by_key(|i| if i.kind == "directory" { 0 } else { 1 });
 
@@ -90,10 +95,7 @@ pub(super) fn unique_total_bytes(items: &[LeftoverItem]) -> u64 {
         } else if !seen_paths.insert(norm.clone()) {
             continue;
         }
-        if dir_prefixes
-            .iter()
-            .any(|pref| norm.starts_with(pref))
-        {
+        if dir_prefixes.iter().any(|pref| norm.starts_with(pref)) {
             continue;
         }
         total = total.saturating_add(item.size_bytes);
@@ -123,7 +125,10 @@ pub(super) fn merge(mut items: Vec<LeftoverItem>) -> Vec<LeftoverItem> {
 
     for mut item in items {
         let k = canonical_object_key(&item);
-        let norm_path = if matches!(item.category, LeftoverCategory::FileSystem | LeftoverCategory::Shortcut) {
+        let norm_path = if matches!(
+            item.category,
+            LeftoverCategory::FileSystem | LeftoverCategory::Shortcut
+        ) {
             Some(
                 normalize_lexical(Path::new(&item.path))
                     .to_string_lossy()
@@ -136,7 +141,8 @@ pub(super) fn merge(mut items: Vec<LeftoverItem>) -> Vec<LeftoverItem> {
         if let Some(ref np) = norm_path {
             if let Some(prev_key) = path_to_key.get(np) {
                 if prev_key != &k {
-                    item.risk_flags.push("Nesne kimliği değişmiş olabilir".into());
+                    item.risk_flags
+                        .push("Nesne kimliği değişmiş olabilir".into());
                 }
             } else {
                 path_to_key.insert(np.clone(), k.clone());

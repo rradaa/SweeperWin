@@ -379,9 +379,8 @@ mod win32_icon {
     fn extract_hicon(path: &Path, index: i32) -> Option<Hicon> {
         let wide = to_wide(path);
         let mut large: Hicon = std::ptr::null_mut();
-        let count = unsafe {
-            ExtractIconExW(wide.as_ptr(), index, &mut large, std::ptr::null_mut(), 1)
-        };
+        let count =
+            unsafe { ExtractIconExW(wide.as_ptr(), index, &mut large, std::ptr::null_mut(), 1) };
         if count > 0 && !large.is_null() {
             return Some(large);
         }
@@ -528,8 +527,8 @@ mod win32_icon {
         }
 
         // Check whether the extracted icon contains any non-zero alpha channel.
-        let has_alpha = !icon_info.hbm_color.is_null()
-            && pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+        let has_alpha =
+            !icon_info.hbm_color.is_null() && pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
 
         if !has_alpha && !icon_info.hbm_mask.is_null() {
             let mut mask_pixels = vec![0u8; byte_len];
@@ -574,8 +573,12 @@ pub fn extract_icon_data_url(
     uninstall_string: &str,
     program_name: &str,
 ) -> Option<String> {
-    let (source_path, index) =
-        resolve_icon_source(display_icon, install_location, uninstall_string, program_name)?;
+    let (source_path, index) = resolve_icon_source(
+        display_icon,
+        install_location,
+        uninstall_string,
+        program_name,
+    )?;
 
     let cache_dir = icon_cache_dir();
     let cache_key = cache_key_for_source(&source_path, index);
@@ -647,15 +650,19 @@ fn write_icon_cache_atomic_and_prune(cache_dir: &Path, cache_file: &Path, png_by
             use std::os::windows::ffi::OsStrExt;
             #[link(name = "kernel32")]
             extern "system" {
-                fn MoveFileExW(
-                    lp_existing: *const u16,
-                    lp_new: *const u16,
-                    dw_flags: u32,
-                ) -> i32;
+                fn MoveFileExW(lp_existing: *const u16, lp_new: *const u16, dw_flags: u32) -> i32;
             }
             const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-            let src_w: Vec<u16> = tmp.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-            let dst_w: Vec<u16> = cache_file.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            let src_w: Vec<u16> = tmp
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let dst_w: Vec<u16> = cache_file
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
             unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), MOVEFILE_REPLACE_EXISTING) != 0 }
         };
         #[cfg(not(windows))]
@@ -682,7 +689,11 @@ fn write_icon_cache_atomic_and_prune(cache_dir: &Path, cache_file: &Path, png_by
     let mut total_bytes = 0u64;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("png")) != Some(true) {
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("png"))
+            != Some(true)
+        {
             continue;
         }
         if let Ok(meta) = std::fs::symlink_metadata(&p) {

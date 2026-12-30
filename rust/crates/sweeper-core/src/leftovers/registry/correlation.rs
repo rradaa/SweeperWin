@@ -389,7 +389,9 @@ impl CorrelationGraph {
 /// - Cap total at 100.
 /// - If only weak/indirect signals (no `direct_exe`/`direct_reg_id`/`install_root`/`component_chain`), cap at 59.
 /// - Confidence: `certain` 90–100, `probable` 60–89, `review` 1–59.
-pub fn score_registry_evidence(evidence: &[RegistryEvidence]) -> (u8, LeftoverConfidence, usize, bool) {
+pub fn score_registry_evidence(
+    evidence: &[RegistryEvidence],
+) -> (u8, LeftoverConfidence, usize, bool) {
     let mut best_by_family: HashMap<&str, u8> = HashMap::new();
     let mut has_direct_65 = false;
     let mut has_strong = false;
@@ -403,7 +405,10 @@ pub fn score_registry_evidence(evidence: &[RegistryEvidence]) -> (u8, LeftoverCo
         if ev.points > *entry {
             *entry = ev.points;
         }
-        if matches!(family, "direct_exe" | "direct_reg_id") && ev.points >= PTS_DIRECT_VERIFIED && ev.verified {
+        if matches!(family, "direct_exe" | "direct_reg_id")
+            && ev.points >= PTS_DIRECT_VERIFIED
+            && ev.verified
+        {
             has_direct_65 = true;
             has_strong = true;
         } else if matches!(family, "install_root" | "component_chain") && ev.verified {

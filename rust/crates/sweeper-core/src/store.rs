@@ -11,8 +11,8 @@ use crate::schedule::{compute_next_run, ScheduleTimeInput};
 use crate::types::{
     AccentTheme, AppStateStore, BackgroundScanConfig, BackupConfig, CleanupReport, CleanupSchedule,
     DeepScanResult, DensityMode, EngineSettings, EnvironmentMode, JunkCategoryId,
-    LanguagePreference, OnboardingState, ReportTrigger, ScheduleCadence, ShredAlgorithm,
-    ThemeMode, UpdaterConfig, UserPreferences,
+    LanguagePreference, OnboardingState, ReportTrigger, ScheduleCadence, ShredAlgorithm, ThemeMode,
+    UpdaterConfig, UserPreferences,
 };
 use crate::windows_system::{
     create_exclusive_temp_file, detect_auto_engine_profile, get_environment_mode,
@@ -63,10 +63,7 @@ pub fn parse_tolerant_json_values<T: serde::de::DeserializeOwned>(
             Ok(item) => out.push(item),
             Err(err) => {
                 skipped += 1;
-                log_local_error(
-                    source_label,
-                    &format!("Bozuk JSON kaydı atlandı: {err}"),
-                );
+                log_local_error(source_label, &format!("Bozuk JSON kaydı atlandı: {err}"));
             }
         }
     }
@@ -196,7 +193,8 @@ pub fn get_display_config_path() -> &'static str {
 fn create_initial_state() -> AppStateStore {
     let now = Utc::now();
     let is_native = get_environment_mode() == EnvironmentMode::WindowsNative;
-    let two_days_ago = (now - Duration::days(2)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let two_days_ago =
+        (now - Duration::days(2)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let five_days_ago =
         (now - Duration::days(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let now_iso = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -409,7 +407,10 @@ fn parse_partial_app_state_tolerant(raw: &str) -> Option<PartialAppState> {
         match serde_json::from_value::<T>(val.clone()) {
             Ok(v) => Some(v),
             Err(err) => {
-                log_local_error("store", &format!("config.json '{key}' bölümü atlandı: {err}"));
+                log_local_error(
+                    "store",
+                    &format!("config.json '{key}' bölümü atlandı: {err}"),
+                );
                 None
             }
         }
@@ -433,10 +434,16 @@ fn hydrate_and_migrate(parsed: PartialAppState) -> (AppStateStore, bool) {
     let defaults = create_initial_state();
     let auto_profile = detect_auto_engine_profile();
 
-    let parsed_owner = parsed.updater.as_ref().and_then(|u| u.github_owner.as_deref());
-    let parsed_repo = parsed.updater.as_ref().and_then(|u| u.github_repo.as_deref());
-    let repo_differs_from_official = parsed_owner != Some(OFFICIAL_GITHUB_OWNER)
-        || parsed_repo != Some(OFFICIAL_GITHUB_REPO);
+    let parsed_owner = parsed
+        .updater
+        .as_ref()
+        .and_then(|u| u.github_owner.as_deref());
+    let parsed_repo = parsed
+        .updater
+        .as_ref()
+        .and_then(|u| u.github_repo.as_deref());
+    let repo_differs_from_official =
+        parsed_owner != Some(OFFICIAL_GITHUB_OWNER) || parsed_repo != Some(OFFICIAL_GITHUB_REPO);
 
     let mut needs_save = parsed.schema_version != Some(SCHEMA_VERSION)
         || parsed
@@ -450,7 +457,9 @@ fn hydrate_and_migrate(parsed: PartialAppState) -> (AppStateStore, bool) {
         Some(o) => OnboardingState {
             completed: o.completed.unwrap_or(defaults.onboarding.completed),
             completed_at: o.completed_at,
-            legal_accepted: o.legal_accepted.unwrap_or(defaults.onboarding.legal_accepted),
+            legal_accepted: o
+                .legal_accepted
+                .unwrap_or(defaults.onboarding.legal_accepted),
             legal_accepted_at: o.legal_accepted_at,
             legal_version: o.legal_version.unwrap_or_else(|| LEGAL_VERSION.into()),
         },
@@ -528,7 +537,8 @@ fn hydrate_and_migrate(parsed: PartialAppState) -> (AppStateStore, bool) {
 
     let schedules = match parsed.schedules {
         Some(vals) => {
-            let (items, skipped) = parse_tolerant_json_values::<CleanupSchedule>(vals, "config.schedules");
+            let (items, skipped) =
+                parse_tolerant_json_values::<CleanupSchedule>(vals, "config.schedules");
             if skipped > 0 {
                 needs_save = true;
             }
@@ -539,7 +549,8 @@ fn hydrate_and_migrate(parsed: PartialAppState) -> (AppStateStore, bool) {
 
     let reports = match parsed.reports {
         Some(vals) => {
-            let (items, skipped) = parse_tolerant_json_values::<CleanupReport>(vals, "config.reports");
+            let (items, skipped) =
+                parse_tolerant_json_values::<CleanupReport>(vals, "config.reports");
             if skipped > 0 {
                 needs_save = true;
             }
@@ -875,9 +886,7 @@ impl AppStore {
         let default_hist = get_persistent_data_dir().join("uninstall_history.json");
 
         if let Some(hist_path) = sibling_hist {
-            if tokio::fs::symlink_metadata(&hist_path).await.is_ok()
-                || hist_path == default_hist
-            {
+            if tokio::fs::symlink_metadata(&hist_path).await.is_ok() || hist_path == default_hist {
                 write_bytes_atomic_safe(&hist_path, b"[]".to_vec()).await?;
             }
         }

@@ -171,7 +171,7 @@ pub(super) fn executable_preferences(
                 reason: reason.into(),
                 match_detail: format!("Kurulum klasöründeki çalıştırılabilir dosya ({name})"),
                 risk_flags: vec!["Uygulamaya özel Windows tercihi".into()],
-            registry: None,
+                registry: None,
             });
         }
     }
@@ -250,7 +250,7 @@ fn dump_item(path: &Path, detail: &str) -> Option<LeftoverItem> {
         reason: "Çökme dökümü".into(),
         match_detail: detail.into(),
         risk_flags: vec!["Tanılama verileri silinecek".into()],
-    registry: None,
+        registry: None,
     })
 }
 
@@ -342,7 +342,7 @@ pub(super) fn virtual_store(local: &Path, install: &Path) -> Option<LeftoverItem
         reason: "Windows VirtualStore".into(),
         match_detail: format!("Kurulum yolunun sanal kopyası ({})", install.display()),
         risk_flags: vec!["Kullanıcı ayarları veya kayıtlı veriler içerebilir".into()],
-    registry: None,
+        registry: None,
     })
 }
 

@@ -14,8 +14,7 @@ static ACTIVE_UNINSTALL_CANCELS: OnceLock<std::sync::Mutex<HashMap<String, Arc<A
     OnceLock::new();
 type ToolScanSlot = (u64, Arc<AtomicBool>);
 static TOOL_SCAN_GEN: AtomicU64 = AtomicU64::new(0);
-static ACTIVE_TOOL_SCAN_CANCELS: OnceLock<std::sync::Mutex<Vec<ToolScanSlot>>> =
-    OnceLock::new();
+static ACTIVE_TOOL_SCAN_CANCELS: OnceLock<std::sync::Mutex<Vec<ToolScanSlot>>> = OnceLock::new();
 static ACTIVE_HUNTER_PICKER_CANCEL: OnceLock<std::sync::Mutex<Option<Arc<AtomicBool>>>> =
     OnceLock::new();
 
@@ -170,15 +169,17 @@ use sweeper_core::icons as sw_icons;
 use sweeper_core::leftovers as sw_leftovers;
 use sweeper_core::programs as sw_programs;
 use sweeper_core::reports as sw_reports;
-use sweeper_core::settings as sw_settings;
 use sweeper_core::sandbox::{
     add_sample_shred_file, get_shred_queue_directory, reset_sandbox_files,
 };
-use sweeper_core::scanner::{execute_cleanup, run_deep_scan, CleanupParams, DeepScanParams, UserApprovedFiles};
-use sweeper_core::schedule::{clamp_u32, compute_next_run, parse_strict_hhmm, resolve_locale, ScheduleTimeInput};
-use sweeper_core::security::{
-    constant_time_token_match, is_valid_record_id,
+use sweeper_core::scanner::{
+    execute_cleanup, run_deep_scan, CleanupParams, DeepScanParams, UserApprovedFiles,
 };
+use sweeper_core::schedule::{
+    clamp_u32, compute_next_run, parse_strict_hhmm, resolve_locale, ScheduleTimeInput,
+};
+use sweeper_core::security::{constant_time_token_match, is_valid_record_id};
+use sweeper_core::settings as sw_settings;
 use sweeper_core::shredder as sw_shredder;
 use sweeper_core::shredder::{
     add_user_picked_shred_files_with_count, execute_shred_batch, list_shred_queue_files,
@@ -195,10 +196,10 @@ use sweeper_core::types::{
 };
 use sweeper_core::updater::UpdaterService;
 use sweeper_core::windows_system::{
-    current_process_rss_mb, detect_auto_engine_profile, detect_os_locale,
-    detect_windows_elevation, get_environment_mode, get_system_drive_root,
-    is_path_reparse_or_offline, open_folder_in_explorer, pick_files_via_windows_dialog,
-    resolve_system32_binary, terminate_process_graceful_or_force,
+    current_process_rss_mb, detect_auto_engine_profile, detect_os_locale, detect_windows_elevation,
+    get_environment_mode, get_system_drive_root, is_path_reparse_or_offline,
+    open_folder_in_explorer, pick_files_via_windows_dialog, resolve_system32_binary,
+    terminate_process_graceful_or_force,
 };
 
 const MAX_REQUEST_PATHS: usize = 500;
@@ -392,7 +393,9 @@ pub async fn dispatch_api(
         },
         ("GET", "/api/telemetry") => telemetry_get(backend).await,
         ("POST", "/api/telemetry/boost-ram") => to_value(sw_telemetry::boost_ram().await),
-        ("GET", "/api/programs") => programs_get(get_query_param(path, "refresh") == Some("1")).await,
+        ("GET", "/api/programs") => {
+            programs_get(get_query_param(path, "refresh") == Some("1")).await
+        }
         ("POST", "/api/programs/uninstall") => programs_uninstall(&payload, "standard").await,
         ("POST", "/api/programs/force-uninstall") => programs_uninstall(&payload, "force").await,
         ("POST", "/api/programs/uninstall/cancel") => programs_uninstall_cancel(&payload).await,
@@ -456,7 +459,10 @@ pub async fn dispatch_api(
         }
         ("POST", "/api/tools/autorun/toggle") => tools_autorun_toggle(&payload).await,
         ("POST", "/api/tools/large-files") => {
-            let min_mb = payload.get("minSizeMb").and_then(Value::as_u64).unwrap_or(500);
+            let min_mb = payload
+                .get("minSizeMb")
+                .and_then(Value::as_u64)
+                .unwrap_or(500);
             let target_path = payload
                 .get("targetPath")
                 .and_then(Value::as_str)
@@ -487,11 +493,22 @@ pub async fn dispatch_api(
             IpcResponse::ok(json!({ "scanId": scan_id, "items": ui_items }))
         }
         ("POST", "/api/tools/registry/repair") => {
-            let Some(scan_id) = payload.get("scanId").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+            let Some(scan_id) = payload
+                .get("scanId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
                 return IpcResponse::err(400, "Geçerli bir tarama kimliği (scanId) gerekli.");
             };
-            let Some(item_ids) = payload.get("itemIds").and_then(Value::as_array).filter(|a| !a.is_empty()) else {
-                return IpcResponse::err(400, "Onarım için açıkça seçilmiş itemIds listesi gerekli.");
+            let Some(item_ids) = payload
+                .get("itemIds")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+            else {
+                return IpcResponse::err(
+                    400,
+                    "Onarım için açıkça seçilmiş itemIds listesi gerekli.",
+                );
             };
             let _ = (scan_id, item_ids);
             IpcResponse::err(409, "Araçlar kayıt defteri bulguları eksik dosya nedeniyle tek başına silinemez (report_only).")
@@ -540,12 +557,16 @@ pub async fn dispatch_api(
         ("POST", "/api/system-bridge/open-registry") => bridge_open_registry(&payload).await,
         ("POST", "/api/system-bridge/tools/drives") => bridge_tools_drives().await,
         ("POST", "/api/system-bridge/hunter/targets") => bridge_hunter_targets().await,
-        ("POST", "/api/system-bridge/hunter/pick-window") => bridge_hunter_pick_window(backend).await,
+        ("POST", "/api/system-bridge/hunter/pick-window") => {
+            bridge_hunter_pick_window(backend).await
+        }
         ("POST", "/api/system-bridge/hunter/cancel-pick") => {
             cancel_active_hunter_picker();
             IpcResponse::ok(json!({ "cancelled": true }))
         }
-        ("POST", "/api/system-bridge/hunter/stop-process") => bridge_hunter_stop_process(&payload).await,
+        ("POST", "/api/system-bridge/hunter/stop-process") => {
+            bridge_hunter_stop_process(&payload).await
+        }
         _ => IpcResponse::err(404, format!("Bilinmeyen istek yolu: {method} {clean_path}")),
     }
 }
@@ -701,7 +722,9 @@ async fn preview_clean(backend: &AppBackend, payload: &Value) -> IpcResponse {
         concurrency_limit: detect_auto_engine_profile().concurrency_limit,
         low_priority_yield: false,
         unbounded_collection: true,
-    }).await else {
+    })
+    .await
+    else {
         return IpcResponse::err(500, "Dosya listesi hazırlanamadı.");
     };
     let response = IpcResponse::ok(json!({"scanId": preview.scan_id, "files": preview.files}));
@@ -751,11 +774,16 @@ async fn clean(backend: &AppBackend, payload: &Value) -> IpcResponse {
         let preview = {
             let mut slot = backend.preview.lock().await;
             if !slot.as_ref().is_some_and(|p| p.accepts(id, &indexes)) {
-                return IpcResponse::err(409, "Önizleme geçersiz veya süresi doldu. Dosyaları yeniden inceleyin.");
+                return IpcResponse::err(
+                    409,
+                    "Önizleme geçersiz veya süresi doldu. Dosyaları yeniden inceleyin.",
+                );
             }
             slot.take()
         };
-        let Some(preview) = preview else { return IpcResponse::err(409, "Önizleme bulunamadı.") };
+        let Some(preview) = preview else {
+            return IpcResponse::err(409, "Önizleme bulunamadı.");
+        };
         let Some(outcome) = preview.delete(&indexes).await else {
             return IpcResponse::err(409, "Önizleme süresi doldu.");
         };
@@ -784,7 +812,12 @@ async fn clean(backend: &AppBackend, payload: &Value) -> IpcResponse {
         id: random_id("rep"),
         timestamp: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         trigger: ReportTrigger::Manual,
-        action_label: if permanent { "Ana Panel • Kalıcı silme" } else { "Manuel Sistem Temizliği" }.into(),
+        action_label: if permanent {
+            "Ana Panel • Kalıcı silme"
+        } else {
+            "Manuel Sistem Temizliği"
+        }
+        .into(),
         categories: cleaned.categories,
         total_files_removed: cleaned.total_files_removed,
         total_bytes_freed: cleaned.total_bytes_freed,
@@ -863,7 +896,10 @@ async fn shred_seed(backend: &AppBackend, payload: &Value) -> IpcResponse {
             "Örnek parçalama dosyası oluşturma yalnızca sandbox modunda kullanılabilir.",
         );
     }
-    let custom_name = payload.get("fileName").and_then(Value::as_str).map(str::trim);
+    let custom_name = payload
+        .get("fileName")
+        .and_then(Value::as_str)
+        .map(str::trim);
     let size_kb = payload
         .get("sizeKb")
         .and_then(Value::as_f64)
@@ -884,7 +920,10 @@ async fn shred_pick_files(
     payload: &Value,
 ) -> IpcResponse {
     if get_environment_mode() != EnvironmentMode::WindowsNative {
-        return IpcResponse::err(400, "Native Windows file picker is only available on Windows.");
+        return IpcResponse::err(
+            400,
+            "Native Windows file picker is only available on Windows.",
+        );
     }
 
     let has_pre_picked = payload
@@ -1023,7 +1062,10 @@ async fn create_schedule(backend: &AppBackend, payload: &Value) -> IpcResponse {
                 return IpcResponse::err(400, "Geçersiz saat formatı (HH:MM bekleniyor).");
             };
             if parse_strict_hhmm(raw).is_none() {
-                return IpcResponse::err(400, "Geçersiz saat formatı (HH:MM, 00:00–23:59 bekleniyor).");
+                return IpcResponse::err(
+                    400,
+                    "Geçersiz saat formatı (HH:MM, 00:00–23:59 bekleniyor).",
+                );
             }
             raw.to_string()
         }
@@ -1038,7 +1080,10 @@ async fn create_schedule(backend: &AppBackend, payload: &Value) -> IpcResponse {
                     .filter(|f| f.is_finite() && f.fract() == 0.0)
                     .map(|f| f as i64)
             }) else {
-                return IpcResponse::err(400, "Ayın günü 1 ile 31 arasında bir tam sayı olmalıdır.");
+                return IpcResponse::err(
+                    400,
+                    "Ayın günü 1 ile 31 arasında bir tam sayı olmalıdır.",
+                );
             };
             if !(1..=31).contains(&n) {
                 return IpcResponse::err(400, "Ayın günü 1 ile 31 arasında olmalıdır.");
@@ -1118,7 +1163,9 @@ async fn create_schedule(backend: &AppBackend, payload: &Value) -> IpcResponse {
         })
         .await
     {
-        Ok((true, saved)) => IpcResponse::created(json!({ "schedule": created, "schedules": saved })),
+        Ok((true, saved)) => {
+            IpcResponse::created(json!({ "schedule": created, "schedules": saved }))
+        }
         Ok((false, _)) => IpcResponse::err(
             409,
             "Aynı sıklık, saat, gün ve kategorilere sahip bir zamanlama zaten mevcut.",
@@ -1292,7 +1339,10 @@ async fn update_settings(backend: &AppBackend, payload: &Value) -> IpcResponse {
         if let Some(v) = p.get("density") {
             patch.density = serde_json::from_value::<DensityMode>(v.clone()).ok();
         }
-        if p.get("selectedCategories").and_then(Value::as_array).is_some() {
+        if p.get("selectedCategories")
+            .and_then(Value::as_array)
+            .is_some()
+        {
             patch.selected_categories = Some(parse_category_array(p.get("selectedCategories")));
         }
         if let Some(v) = p.get("autoScanLeftovers").and_then(Value::as_bool) {
@@ -1466,8 +1516,7 @@ async fn cached_tools_overview(threshold_mb: u64, force_refresh: bool) -> sw_too
     ov
 }
 
-static LAST_STARTUP_COUNT: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+static LAST_STARTUP_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static STARTUP_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 async fn cached_startup_count_async() -> usize {
@@ -1502,7 +1551,9 @@ fn scope_scan_junk_bytes_to_drive(
     scan: &sweeper_core::types::DeepScanResult,
     system_drive_prefix: &str,
 ) -> u64 {
-    let prefix_norm = system_drive_prefix.trim_end_matches(['\\', '/']).to_ascii_uppercase();
+    let prefix_norm = system_drive_prefix
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_uppercase();
     if prefix_norm.len() < 2 || !prefix_norm.ends_with(':') {
         return scan.total_bytes;
     }
@@ -1629,12 +1680,18 @@ fn parse_operation_id(payload: &Value) -> Result<String, IpcResponse> {
         Some(Value::String(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() || trimmed.len() > 128 {
-                Err(IpcResponse::err(400, "Geçerli bir işlem kimliği (operationId) gerekli."))
+                Err(IpcResponse::err(
+                    400,
+                    "Geçerli bir işlem kimliği (operationId) gerekli.",
+                ))
             } else {
                 Ok(trimmed.to_string())
             }
         }
-        Some(_) => Err(IpcResponse::err(400, "Geçerli bir işlem kimliği (operationId) gerekli.")),
+        Some(_) => Err(IpcResponse::err(
+            400,
+            "Geçerli bir işlem kimliği (operationId) gerekli.",
+        )),
     }
 }
 
@@ -1649,12 +1706,9 @@ async fn programs_uninstall(payload: &Value, mode: &str) -> IpcResponse {
         return IpcResponse::err(400, "Geçersiz program bilgisi.");
     };
     let cancel_flag = Arc::new(AtomicBool::new(false));
-    let Ok(_cancel_guard) = UninstallCancelGuard::register(operation_id, Arc::clone(&cancel_flag)) else {
-        return IpcResponse::err_with_code(
-            409,
-            "operation_busy",
-            "Bu işlem kimliği zaten aktif.",
-        );
+    let Ok(_cancel_guard) = UninstallCancelGuard::register(operation_id, Arc::clone(&cancel_flag))
+    else {
+        return IpcResponse::err_with_code(409, "operation_busy", "Bu işlem kimliği zaten aktif.");
     };
     let _op_guard = CriticalOpGuard::enter();
     let close_running = payload
@@ -1709,12 +1763,9 @@ async fn programs_multi_uninstall(payload: &Value) -> IpcResponse {
         return IpcResponse::err(400, "Program listesi eksik.");
     };
     let cancel_flag = Arc::new(AtomicBool::new(false));
-    let Ok(_cancel_guard) = UninstallCancelGuard::register(operation_id, Arc::clone(&cancel_flag)) else {
-        return IpcResponse::err_with_code(
-            409,
-            "operation_busy",
-            "Bu işlem kimliği zaten aktif.",
-        );
+    let Ok(_cancel_guard) = UninstallCancelGuard::register(operation_id, Arc::clone(&cancel_flag))
+    else {
+        return IpcResponse::err_with_code(409, "operation_busy", "Bu işlem kimliği zaten aktif.");
     };
     let _op_guard = CriticalOpGuard::enter();
     let close_running = payload
@@ -1738,8 +1789,14 @@ async fn programs_multi_uninstall(payload: &Value) -> IpcResponse {
             #[cfg(windows)]
             if idx > 0 {
                 let is_msi_item = program.windows_installer
-                    || program.uninstall_string.to_ascii_lowercase().contains("msiexec")
-                    || program.uninstall_string.to_ascii_lowercase().contains(".msi");
+                    || program
+                        .uninstall_string
+                        .to_ascii_lowercase()
+                        .contains("msiexec")
+                    || program
+                        .uninstall_string
+                        .to_ascii_lowercase()
+                        .contains(".msi");
                 if is_msi_item {
                     sw_programs::wait_for_msiexec_idle_cancellable(
                         std::time::Duration::from_secs(30),
@@ -1751,7 +1808,11 @@ async fn programs_multi_uninstall(payload: &Value) -> IpcResponse {
             #[cfg(not(windows))]
             let _ = idx;
 
-            let mode = if program.is_broken { "force" } else { "standard" };
+            let mode = if program.is_broken {
+                "force"
+            } else {
+                "standard"
+            };
             let out = sw_programs::uninstall_program_cancellable_opts(
                 &program,
                 mode,
@@ -1810,11 +1871,31 @@ async fn programs_traced_remove(payload: &Value) -> IpcResponse {
 
 async fn programs_extension_remove(payload: &Value) -> IpcResponse {
     let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
-    let name = payload.get("name").and_then(Value::as_str).unwrap_or("Extension");
-    let browser = payload.get("browser").and_then(Value::as_str).unwrap_or("Browser");
-    let close_browser = payload.get("closeBrowser").and_then(Value::as_bool).unwrap_or(false);
-    let managed_by_policy = payload.get("managedByPolicy").and_then(Value::as_bool).unwrap_or(false);
-    match sw_programs::remove_browser_extension(path, name, browser, close_browser, managed_by_policy).await {
+    let name = payload
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("Extension");
+    let browser = payload
+        .get("browser")
+        .and_then(Value::as_str)
+        .unwrap_or("Browser");
+    let close_browser = payload
+        .get("closeBrowser")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let managed_by_policy = payload
+        .get("managedByPolicy")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match sw_programs::remove_browser_extension(
+        path,
+        name,
+        browser,
+        close_browser,
+        managed_by_policy,
+    )
+    .await
+    {
         Ok(outcome) => {
             invalidate_programs_cache().await;
             to_value(outcome)
@@ -1827,9 +1908,8 @@ async fn load_active_programs_for_leftovers() -> Vec<sw_programs::InstalledProgr
     let cached = programs_cache().read().await;
     if let Some((ts, ref snap)) = *cached {
         if ts.elapsed() < std::time::Duration::from_secs(45) {
-            let mut all = Vec::with_capacity(
-                snap.desktop.len() + snap.uwp.len() + snap.watched.len(),
-            );
+            let mut all =
+                Vec::with_capacity(snap.desktop.len() + snap.uwp.len() + snap.watched.len());
             all.extend(snap.desktop.iter().cloned());
             all.extend(snap.uwp.iter().cloned());
             for w in &snap.watched {
@@ -2279,11 +2359,15 @@ async fn programs_leftovers_page(payload: &Value) -> IpcResponse {
 }
 
 async fn programs_leftovers_scan(payload: &Value) -> IpcResponse {
-    let Ok(req) = serde_json::from_value::<sw_leftovers::LeftoverScanRequest>(payload.clone()) else {
+    let Ok(req) = serde_json::from_value::<sw_leftovers::LeftoverScanRequest>(payload.clone())
+    else {
         return IpcResponse::err(400, "Geçersiz kalıntı tarama isteği.");
     };
     if !req.trace_files.is_empty() || !req.trace_registry_keys.is_empty() {
-        return IpcResponse::err(400, "İzleme kayıtları yalnızca yerel tarayıcıdan alınabilir.");
+        return IpcResponse::err(
+            400,
+            "İzleme kayıtları yalnızca yerel tarayıcıdan alınabilir.",
+        );
     }
     let job_id = payload["jobId"]
         .as_str()
@@ -2424,9 +2508,10 @@ async fn programs_icons(payload: &Value) -> IpcResponse {
         .into_iter()
         .take(sw_icons::MAX_ICON_BATCH_SIZE)
         .collect();
-    let icons = tokio::task::spawn_blocking(move || sw_icons::extract_program_icons_batch(&bounded))
-        .await
-        .unwrap_or_default();
+    let icons =
+        tokio::task::spawn_blocking(move || sw_icons::extract_program_icons_batch(&bounded))
+            .await
+            .unwrap_or_default();
     IpcResponse::ok(json!({ "icons": icons }))
 }
 
@@ -2436,9 +2521,10 @@ async fn programs_sizes(payload: &Value) -> IpcResponse {
         .cloned()
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    let sizes = tokio::task::spawn_blocking(move || sw_programs::compute_program_sizes_batch(&items))
-        .await
-        .unwrap_or_default();
+    let sizes =
+        tokio::task::spawn_blocking(move || sw_programs::compute_program_sizes_batch(&items))
+            .await
+            .unwrap_or_default();
     IpcResponse::ok(json!({ "sizes": sizes }))
 }
 
@@ -2451,7 +2537,17 @@ async fn programs_pending_scans_add(payload: &Value) -> IpcResponse {
     if let Some(obj) = normalized.as_object_mut() {
         obj.remove("snapshot");
         obj.entry("id").or_insert_with(|| json!(""));
-        for opt_str_field in ["browser", "profile", "publisher", "installLocation", "uninstallString", "registryPath", "programId", "reason", "createdAt"] {
+        for opt_str_field in [
+            "browser",
+            "profile",
+            "publisher",
+            "installLocation",
+            "uninstallString",
+            "registryPath",
+            "programId",
+            "reason",
+            "createdAt",
+        ] {
             if obj.get(opt_str_field).is_some_and(Value::is_null) {
                 obj.insert(opt_str_field.to_string(), json!(""));
             }
@@ -2477,7 +2573,10 @@ async fn programs_pending_scans_remove(payload: &Value) -> IpcResponse {
 async fn tools_autorun_toggle(payload: &Value) -> IpcResponse {
     let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
     let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
-    let enabled = payload.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let enabled = payload
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     match sw_tools::toggle_autorun_item(id, name, enabled).await {
         Ok(ok) => {
             invalidate_tools_caches().await;
@@ -2499,8 +2598,14 @@ async fn backups_list(backend: &AppBackend) -> IpcResponse {
 }
 
 async fn backups_create(backend: &AppBackend, payload: &Value) -> IpcResponse {
-    let name = payload.get("name").and_then(Value::as_str).map(String::from);
-    let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("registry");
+    let name = payload
+        .get("name")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let kind = payload
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("registry");
     let cfg = backend
         .store
         .load_state()
@@ -2542,7 +2647,10 @@ async fn backups_registry_restore(payload: &Value) -> IpcResponse {
         .map(str::to_owned)
         .unwrap_or_else(|| random_id("rst"));
     let Some(job) = register_leftover_job(&job_id).await else {
-        return IpcResponse::err(409, "Geri yükleme zaten çalışıyor veya iş sınırına ulaşıldı.");
+        return IpcResponse::err(
+            409,
+            "Geri yükleme zaten çalışıyor veya iş sınırına ulaşıldı.",
+        );
     };
     let _job_guard = LeftoverJobGuard { id: job_id.clone() };
     job.phase("Kayıt defteri geri yükleniyor");
@@ -2588,7 +2696,9 @@ async fn backups_registry_restore(payload: &Value) -> IpcResponse {
 }
 
 async fn backups_config(backend: &AppBackend, payload: &Value) -> IpcResponse {
-    let pre = payload.get("preCleanRegistryBackup").and_then(Value::as_bool);
+    let pre = payload
+        .get("preCleanRegistryBackup")
+        .and_then(Value::as_bool);
     let auto_rp = payload.get("autoRestorePoint").and_then(Value::as_bool);
     match backend.store.update_backup_config(pre, auto_rp).await {
         Ok(cfg) => to_value(cfg),
@@ -2764,7 +2874,10 @@ async fn app_settings_reset(backend: &AppBackend) -> IpcResponse {
 }
 
 async fn app_settings_import(backend: &AppBackend, payload: &Value) -> IpcResponse {
-    let raw = payload.get("settings").cloned().unwrap_or_else(|| payload.clone());
+    let raw = payload
+        .get("settings")
+        .cloned()
+        .unwrap_or_else(|| payload.clone());
     let Ok(parsed) = serde_json::from_value::<sw_settings::AppSettings>(raw) else {
         return IpcResponse::err(400, "Geçersiz ayar JSON dosyası.");
     };
@@ -2928,7 +3041,10 @@ async fn maintenance_clear_icon_cache() -> IpcResponse {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if let Ok(meta) = std::fs::symlink_metadata(&p) {
-                    if !meta.file_type().is_symlink() && meta.is_file() && std::fs::remove_file(&p).is_ok() {
+                    if !meta.file_type().is_symlink()
+                        && meta.is_file()
+                        && std::fs::remove_file(&p).is_ok()
+                    {
                         removed += 1;
                     }
                 }
@@ -2963,7 +3079,10 @@ async fn bridge_delete_path(payload: &Value) -> IpcResponse {
         );
     }
     let _op_guard = CriticalOpGuard::enter();
-    let raw = payload.get("longPath").and_then(Value::as_str).unwrap_or("");
+    let raw = payload
+        .get("longPath")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let target = match validate_bridge_path(raw) {
         Ok(p) => p,
         Err(e) => return IpcResponse::err(400, e.to_string()),
@@ -3014,7 +3133,11 @@ async fn bridge_open_location(payload: &Value) -> IpcResponse {
     if !cfg!(windows) {
         return IpcResponse::err(400, "Konum açma yalnızca Windows üzerinde kullanılabilir.");
     }
-    let raw = payload.get("path").and_then(Value::as_str).unwrap_or("").trim();
+    let raw = payload
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     if raw.is_empty()
         || raw.contains('\0')
         || raw.contains('\r')
@@ -3049,9 +3172,16 @@ async fn bridge_open_location(payload: &Value) -> IpcResponse {
 
 async fn bridge_open_registry(payload: &Value) -> IpcResponse {
     if !cfg!(windows) {
-        return IpcResponse::err(400, "Kayıt defteri açma yalnızca Windows üzerinde kullanılabilir.");
+        return IpcResponse::err(
+            400,
+            "Kayıt defteri açma yalnızca Windows üzerinde kullanılabilir.",
+        );
     }
-    let raw = payload.get("keyPath").and_then(Value::as_str).unwrap_or("").trim();
+    let raw = payload
+        .get("keyPath")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let has_bad_wildcard = raw.split('\\').any(|seg| seg.contains('*') && seg != "*");
     if raw.is_empty()
         || raw.contains('\0')
@@ -3085,7 +3215,10 @@ async fn bridge_open_registry(payload: &Value) -> IpcResponse {
         "HKEY_CURRENT_CONFIG\\",
     ];
     if !allowed_hives.iter().any(|h| normalized.starts_with(h)) {
-        return IpcResponse::err(400, "Kayıt defteri anahtarı geçerli bir Windows kök kovanı ile başlamalıdır.");
+        return IpcResponse::err(
+            400,
+            "Kayıt defteri anahtarı geçerli bir Windows kök kovanı ile başlamalıdır.",
+        );
     }
     let last_key = format!("Computer\\{normalized}");
 
@@ -3108,9 +3241,7 @@ async fn bridge_open_registry(payload: &Value) -> IpcResponse {
     .await;
 
     let regedit_exe = resolve_system32_binary("regedit.exe");
-    let opened = tokio::process::Command::new(regedit_exe)
-        .spawn()
-        .is_ok();
+    let opened = tokio::process::Command::new(regedit_exe).spawn().is_ok();
     IpcResponse::ok(json!({ "opened": opened, "keyPath": normalized }))
 }
 
@@ -3569,7 +3700,11 @@ mod win_hunter {
             if rc2 == 0 {
                 let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
                 let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
-                if s.is_empty() { None } else { Some(s) }
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(s)
+                }
             } else {
                 None
             }
@@ -3610,10 +3745,7 @@ mod win_hunter {
             && trans_len >= 4
         {
             let pairs = unsafe {
-                std::slice::from_raw_parts(
-                    trans_ptr.cast::<[u16; 2]>(),
-                    (trans_len as usize) / 4,
-                )
+                std::slice::from_raw_parts(trans_ptr.cast::<[u16; 2]>(), (trans_len as usize) / 4)
             };
             for &[lang, cp] in pairs.iter().take(3) {
                 sub_blocks.push(format!(r"\StringFileInfo\{lang:04X}{cp:04X}\CompanyName"));
@@ -3641,7 +3773,8 @@ mod win_hunter {
                 && !val_ptr.is_null()
                 && val_len > 0
             {
-                let u16s = unsafe { std::slice::from_raw_parts(val_ptr.cast::<u16>(), val_len as usize) };
+                let u16s =
+                    unsafe { std::slice::from_raw_parts(val_ptr.cast::<u16>(), val_len as usize) };
                 let end = u16s.iter().position(|&c| c == 0).unwrap_or(u16s.len());
                 let company = String::from_utf16_lossy(&u16s[..end]).trim().to_string();
                 if !company.is_empty() {
@@ -3895,8 +4028,9 @@ mod win_hunter {
                 }
                 idx += 1;
                 if (val_type == REG_SZ || val_type == REG_EXPAND_SZ) && data_len >= 2 {
-                    let val_name =
-                        String::from_utf16_lossy(&name_buf[..name_len as usize]).trim().to_string();
+                    let val_name = String::from_utf16_lossy(&name_buf[..name_len as usize])
+                        .trim()
+                        .to_string();
                     let u16s: Vec<u16> = data_buf[..(data_len as usize)]
                         .as_chunks::<2>()
                         .0
@@ -3904,7 +4038,9 @@ mod win_hunter {
                         .map(|c| u16::from_le_bytes([c[0], c[1]]))
                         .collect();
                     let end = u16s.iter().position(|&c| c == 0).unwrap_or(u16s.len());
-                    let val_str = String::from_utf16_lossy(&u16s[..end]).trim().to_ascii_lowercase();
+                    let val_str = String::from_utf16_lossy(&u16s[..end])
+                        .trim()
+                        .to_ascii_lowercase();
                     if !val_name.is_empty() && !val_str.is_empty() {
                         map.insert(val_name, (val_str, hlabel.to_string()));
                     }
@@ -4016,7 +4152,10 @@ mod win_hunter {
             let Some(id_len) = read_u16(pos) else {
                 return String::new();
             };
-            pos = match pos.checked_add(2).and_then(|p| p.checked_add(id_len as usize)) {
+            pos = match pos
+                .checked_add(2)
+                .and_then(|p| p.checked_add(id_len as usize))
+            {
                 Some(n) if n <= data.len() => n,
                 _ => return String::new(),
             };
@@ -4317,7 +4456,8 @@ mod win_hunter {
                 let mut pub_name = "Desktop Shortcut".to_string();
 
                 if ext == "lnk" {
-                    let Some(raw_target) = sweeper_core::leftovers::parse_lnk_target_path(&p) else {
+                    let Some(raw_target) = sweeper_core::leftovers::parse_lnk_target_path(&p)
+                    else {
                         continue;
                     };
                     lnk_args = parse_lnk_arguments(&p);
@@ -4366,8 +4506,7 @@ mod win_hunter {
                         || is_restricted_exe_or_scheme(&exe, "")
                         || exe.to_ascii_lowercase().ends_with(r"\desktop")
                         || exe.to_ascii_lowercase().ends_with(".url"));
-                let is_restricted =
-                    url_restricted || is_restricted_exe_or_scheme(&exe, &lnk_args);
+                let is_restricted = url_restricted || is_restricted_exe_or_scheme(&exe, &lnk_args);
                 let is_locked = is_restricted
                     || is_locked_process_stem(&stem_low)
                     || is_under_system32(&exe.to_ascii_lowercase());
@@ -4419,7 +4558,8 @@ mod win_hunter {
     }
 
     fn get_scaled_reticle_size(pt: Point) -> i32 {
-        type GetDpiForMonitorFn = unsafe extern "system" fn(*mut c_void, i32, *mut u32, *mut u32) -> i32;
+        type GetDpiForMonitorFn =
+            unsafe extern "system" fn(*mut c_void, i32, *mut u32, *mut u32) -> i32;
         static GET_DPI_FN: OnceLock<Option<usize>> = OnceLock::new();
         let func_addr = *GET_DPI_FN.get_or_init(|| {
             let shcore_w = to_wide("shcore.dll");
@@ -4505,11 +4645,21 @@ mod win_hunter {
                         let _ = SelectObject(hdc, pen_inner);
                         let _ = MoveToEx(hdc, cx, 2, std::ptr::null_mut());
                         let _ = LineTo(hdc, cx, (h as f64 * 0.34).round() as i32);
-                        let _ = MoveToEx(hdc, cx, (h as f64 * 0.66).round() as i32, std::ptr::null_mut());
+                        let _ = MoveToEx(
+                            hdc,
+                            cx,
+                            (h as f64 * 0.66).round() as i32,
+                            std::ptr::null_mut(),
+                        );
                         let _ = LineTo(hdc, cx, h - 2);
                         let _ = MoveToEx(hdc, 2, cy, std::ptr::null_mut());
                         let _ = LineTo(hdc, (w as f64 * 0.34).round() as i32, cy);
-                        let _ = MoveToEx(hdc, (w as f64 * 0.66).round() as i32, cy, std::ptr::null_mut());
+                        let _ = MoveToEx(
+                            hdc,
+                            (w as f64 * 0.66).round() as i32,
+                            cy,
+                            std::ptr::null_mut(),
+                        );
                         let _ = LineTo(hdc, w - 2, cy);
                     }
 
@@ -4590,7 +4740,11 @@ mod win_hunter {
         let title_w = to_wide("");
         let reticle_hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE,
                 class_name.as_ptr(),
                 title_w.as_ptr(),
                 WS_POPUP,
@@ -4726,7 +4880,10 @@ mod win_hunter {
                                 && (matches!(cls_root.as_str(), "Progman" | "WorkerW")
                                     || matches!(
                                         cls_raw.as_str(),
-                                        "SysListView32" | "SHELLDLL_DefView" | "Progman" | "WorkerW"
+                                        "SysListView32"
+                                            | "SHELLDLL_DefView"
+                                            | "Progman"
+                                            | "WorkerW"
                                     ));
                             if is_explorer_desktop {
                                 return json!({
@@ -4892,11 +5049,10 @@ async fn bridge_hunter_pick_window(backend: &AppBackend) -> IpcResponse {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let _guard = HunterPickerCancelGuard::register(Arc::clone(&cancel_flag));
         let cancel_for_thread = Arc::clone(&cancel_flag);
-        let result = tokio::task::spawn_blocking(move || {
-            win_hunter::pick_window_native(&cancel_for_thread)
-        })
-        .await
-        .unwrap_or_else(|_| json!({ "cancelled": true, "target": Value::Null }));
+        let result =
+            tokio::task::spawn_blocking(move || win_hunter::pick_window_native(&cancel_for_thread))
+                .await
+                .unwrap_or_else(|_| json!({ "cancelled": true, "target": Value::Null }));
 
         if let Some(app) = backend.app_handle.get() {
             if let Some(win) = tauri::Manager::get_webview_window(app, "main") {
@@ -4953,15 +5109,15 @@ async fn bridge_hunter_stop_process(payload: &Value) -> IpcResponse {
     {
         let pid = payload.get("pid").and_then(Value::as_u64).unwrap_or(0);
         if pid <= 4 || pid == std::process::id() as u64 {
-            return IpcResponse::err(403, "Kritik veya geçerli SweeperWin süreci sonlandırılamaz.");
+            return IpcResponse::err(
+                403,
+                "Kritik veya geçerli SweeperWin süreci sonlandırılamaz.",
+            );
         }
         let pid32 = pid as u32;
         if let Some(image_path) = win_hunter::query_process_image_name(pid32) {
             if is_critical_system_process_name(&image_path) {
-                return IpcResponse::err(
-                    403,
-                    "Kritik Windows sistem süreci sonlandırılamaz.",
-                );
+                return IpcResponse::err(403, "Kritik Windows sistem süreci sonlandırılamaz.");
             }
         } else {
             return IpcResponse::err(
@@ -4985,7 +5141,6 @@ async fn bridge_hunter_stop_process(payload: &Value) -> IpcResponse {
         }
     }
 }
-
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -5167,7 +5322,8 @@ mod tests {
                 "selectedByDefault": false, "selectable": true, "reason": "test", "matchDetail": ""
             }
         ])).unwrap();
-        let registry_indices = super::index_leftover_items(&items, super::REGISTRY_PAGE_SIZE).registry_indices;
+        let registry_indices =
+            super::index_leftover_items(&items, super::REGISTRY_PAGE_SIZE).registry_indices;
         let mut preview = super::LeftoverPreview {
             scan_id: "scan-test".into(),
             created: std::time::Instant::now(),
@@ -5185,7 +5341,9 @@ mod tests {
             let mut invalid = selection.clone();
             invalid["itemIds"] = ids;
             assert_eq!(
-                preview.select(serde_json::from_value(invalid).unwrap()).err(),
+                preview
+                    .select(serde_json::from_value(invalid).unwrap())
+                    .err(),
                 Some(super::LeftoverSelectError::InvalidSelection)
             );
         }
@@ -5193,22 +5351,29 @@ mod tests {
             let mut invalid = selection.clone();
             invalid["itemIds"] = ids;
             assert_eq!(
-                preview.select(serde_json::from_value(invalid).unwrap()).err(),
+                preview
+                    .select(serde_json::from_value(invalid).unwrap())
+                    .err(),
                 Some(super::LeftoverSelectError::NonSelectable)
             );
         }
         // Unsupported file mode fails closed without consuming the preview.
         assert_eq!(
-            preview.select(serde_json::from_value(selection.clone()).unwrap()).err(),
+            preview
+                .select(serde_json::from_value(selection.clone()).unwrap())
+                .err(),
             Some(super::LeftoverSelectError::UnsupportedFileMode)
         );
         // System-only selection bypasses file mode check.
         assert!(preview
-            .select(serde_json::from_value(json!({
-                "scanId": "scan-test",
-                "itemIds": ["sys-one"],
-                "deleteMode": "recycle_bin"
-            })).unwrap())
+            .select(
+                serde_json::from_value(json!({
+                    "scanId": "scan-test",
+                    "itemIds": ["sys-one"],
+                    "deleteMode": "recycle_bin"
+                }))
+                .unwrap()
+            )
             .is_ok());
         // Unknown deleteMode / unknown extra fields are rejected as 400.
         let bad_mode = super::programs_leftovers_clean(&json!({
@@ -5234,15 +5399,18 @@ mod tests {
                 .err(),
             Some(super::LeftoverSelectError::Expired)
         );
-        super::LEFTOVER_PREVIEWS.lock().await.push(super::LeftoverPreview {
-            scan_id: "scan-expired".into(),
-            created: std::time::Instant::now()
-                - std::time::Duration::from_secs(super::LEFTOVER_PREVIEW_TTL_SECS + 1),
-            request: preview.request.clone(),
-            items: preview.items.clone(),
-            registry_indices: preview.registry_indices.clone(),
-            registry_plan: None,
-        });
+        super::LEFTOVER_PREVIEWS
+            .lock()
+            .await
+            .push(super::LeftoverPreview {
+                scan_id: "scan-expired".into(),
+                created: std::time::Instant::now()
+                    - std::time::Duration::from_secs(super::LEFTOVER_PREVIEW_TTL_SECS + 1),
+                request: preview.request.clone(),
+                items: preview.items.clone(),
+                registry_indices: preview.registry_indices.clone(),
+                registry_plan: None,
+            });
         let expired_res = super::programs_leftovers_clean(&json!({
             "scanId": "scan-expired",
             "itemIds": ["one"],
@@ -5251,13 +5419,11 @@ mod tests {
         .await;
         assert_eq!(expired_res.status, 409);
         assert_eq!(expired_res.body["code"], json!("scan_expired"));
-        assert!(
-            !super::LEFTOVER_PREVIEWS
-                .lock()
-                .await
-                .iter()
-                .any(|p| p.scan_id == "scan-expired")
-        );
+        assert!(!super::LEFTOVER_PREVIEWS
+            .lock()
+            .await
+            .iter()
+            .any(|p| p.scan_id == "scan-expired"));
         preview.created = std::time::Instant::now();
         super::LEFTOVER_PREVIEWS.lock().await.push(preview);
 
@@ -5266,13 +5432,11 @@ mod tests {
         assert_eq!(unsupported.status, 409);
         assert_eq!(unsupported.body["code"], json!("unsupported_file_mode"));
         assert!(unsupported.body.get("fileCapabilities").is_some());
-        assert!(
-            super::LEFTOVER_PREVIEWS
-                .lock()
-                .await
-                .iter()
-                .any(|p| p.scan_id == "scan-test")
-        );
+        assert!(super::LEFTOVER_PREVIEWS
+            .lock()
+            .await
+            .iter()
+            .any(|p| p.scan_id == "scan-test"));
 
         // Corrected selection consumes the same preview exactly once.
         #[cfg(windows)]
@@ -5375,9 +5539,7 @@ mod tests {
                     collected_reg_ids.push(it["id"].as_str().unwrap().to_string());
                 }
             }
-            let mut next_cursor = first_val["registryNextCursor"]
-                .as_str()
-                .map(str::to_string);
+            let mut next_cursor = first_val["registryNextCursor"].as_str().map(str::to_string);
             super::LEFTOVER_PREVIEWS.lock().await.insert(0, preview);
             while let Some(cur) = next_cursor.take() {
                 let page = super::programs_leftovers_page(&json!({
@@ -5391,9 +5553,7 @@ mod tests {
                 for it in arr {
                     collected_reg_ids.push(it["id"].as_str().unwrap().to_string());
                 }
-                next_cursor = page.body["registryNextCursor"]
-                    .as_str()
-                    .map(str::to_string);
+                next_cursor = page.body["registryNextCursor"].as_str().map(str::to_string);
             }
             let expected_ids: Vec<String> = (0..reg_count).map(|i| format!("reg-{i}")).collect();
             assert_eq!(collected_reg_ids, expected_ids);
@@ -5409,7 +5569,12 @@ mod tests {
             assert!(at_end.body["registryNextCursor"].is_null());
 
             // Bad/out-of-bounds cursors return 400.
-            for bad in [json!("abc"), json!("-1"), json!(1), json!((reg_count + 1).to_string())] {
+            for bad in [
+                json!("abc"),
+                json!("-1"),
+                json!(1),
+                json!((reg_count + 1).to_string()),
+            ] {
                 let resp = super::programs_leftovers_page(&json!({
                     "scanId": scan_id,
                     "cursor": bad,
@@ -5453,13 +5618,11 @@ mod tests {
         .await;
         assert_eq!(expired.status, 409);
         assert_eq!(expired.body["code"], json!("scan_expired"));
-        assert!(
-            !super::LEFTOVER_PREVIEWS
-                .lock()
-                .await
-                .iter()
-                .any(|p| p.scan_id == "expired-page-scan")
-        );
+        assert!(!super::LEFTOVER_PREVIEWS
+            .lock()
+            .await
+            .iter()
+            .any(|p| p.scan_id == "expired-page-scan"));
     }
 
     #[tokio::test]
@@ -5467,17 +5630,35 @@ mod tests {
         let _env = TestEnv::enter(Some("false")).await;
         let backend = build_test_backend();
         let file_name = format!("{}.tmp", super::random_id("preview"));
-        let root = sweeper_core::sandbox::sandbox_root().join("C/Users/DefaultUser/AppData/Local/Temp");
+        let root =
+            sweeper_core::sandbox::sandbox_root().join("C/Users/DefaultUser/AppData/Local/Temp");
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join(&file_name);
         std::fs::write(&path, b"preview-test").unwrap();
-        let preview = dispatch_api(&backend, "POST", "/api/clean/preview",
-            Some(json!({"categoryIds": ["user_temp"]})), None).await;
+        let preview = dispatch_api(
+            &backend,
+            "POST",
+            "/api/clean/preview",
+            Some(json!({"categoryIds": ["user_temp"]})),
+            None,
+        )
+        .await;
         assert_eq!(preview.status, 200);
-        let index = preview.body["files"].as_array().unwrap().iter()
-            .position(|f| f["fileName"] == file_name).unwrap();
+        let index = preview.body["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|f| f["fileName"] == file_name)
+            .unwrap();
         let selection = json!({"previewId": preview.body["scanId"], "indexes": [index]});
-        let result = dispatch_api(&backend, "POST", "/api/clean", Some(selection.clone()), None).await;
+        let result = dispatch_api(
+            &backend,
+            "POST",
+            "/api/clean",
+            Some(selection.clone()),
+            None,
+        )
+        .await;
         assert_eq!(result.status, 200);
         assert_eq!(result.body["report"]["totalFilesRemoved"], 1);
         assert!(!path.exists());
@@ -5498,7 +5679,10 @@ mod tests {
             system.get("environmentMode").and_then(Value::as_str),
             Some("windows-sandbox")
         );
-        assert_eq!(system.get("isDesktopApp").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            system.get("isDesktopApp").and_then(Value::as_bool),
+            Some(true)
+        );
         assert!(system.get("appVersion").and_then(Value::as_str).is_some());
         assert!(system.get("legalVersion").and_then(Value::as_str).is_some());
         assert!(system.get("officialRepo").and_then(Value::as_str).is_some());
@@ -5513,13 +5697,21 @@ mod tests {
         assert!(app_state.contains_key("schedules"));
         assert!(app_state.contains_key("reports"));
 
-        let app_settings = boot.body.get("appSettings").and_then(Value::as_object).unwrap();
+        let app_settings = boot
+            .body
+            .get("appSettings")
+            .and_then(Value::as_object)
+            .unwrap();
         assert!(app_settings.contains_key("autoScanLeftovers"));
         assert!(app_settings.contains_key("themeMode"));
         assert!(app_settings.contains_key("accentColor"));
 
         assert!(boot.body.get("updateInstallStatus").is_some());
-        assert!(boot.body.get("pendingScans").and_then(Value::as_array).is_some());
+        assert!(boot
+            .body
+            .get("pendingScans")
+            .and_then(Value::as_array)
+            .is_some());
 
         let telem = dispatch_api(&backend, "GET", "/api/telemetry", None, None).await;
         assert_eq!(telem.status, 200);
@@ -5550,10 +5742,7 @@ mod tests {
         )
         .await;
         assert_eq!(put_ok.status, 200);
-        assert_eq!(
-            put_ok.body["settings"]["themeMode"].as_str(),
-            Some("light")
-        );
+        assert_eq!(put_ok.body["settings"]["themeMode"].as_str(), Some("light"));
         assert_eq!(
             put_ok.body["settings"]["autoScanLeftovers"].as_bool(),
             Some(false)
@@ -5783,7 +5972,10 @@ mod tests {
         )
         .await;
         assert_eq!(disable_resp.status, 200);
-        assert_eq!(disable_resp.body["schedule"]["enabled"].as_bool(), Some(false));
+        assert_eq!(
+            disable_resp.body["schedule"]["enabled"].as_bool(),
+            Some(false)
+        );
 
         let expired_iso = "2020-01-01T00:00:00.000Z";
         let sid_clone = sched_id.clone();
@@ -5808,7 +6000,10 @@ mod tests {
         )
         .await;
         assert_eq!(reenable_resp.status, 200);
-        assert_eq!(reenable_resp.body["schedule"]["enabled"].as_bool(), Some(true));
+        assert_eq!(
+            reenable_resp.body["schedule"]["enabled"].as_bool(),
+            Some(true)
+        );
         let refreshed_str = reenable_resp.body["schedule"]["nextRunAt"]
             .as_str()
             .unwrap();
@@ -5847,7 +6042,11 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(created.status, 201, "Registry snapshot failed: {}", created.body);
+        assert_eq!(
+            created.status, 201,
+            "Registry snapshot failed: {}",
+            created.body
+        );
         let snap = &created.body["snapshot"];
         let snap_id = snap["id"].as_str().unwrap().to_string();
         assert_eq!(snap["fileExists"].as_bool(), Some(true));
@@ -6090,11 +6289,20 @@ mod tests {
         let _guard_b = UninstallCancelGuard::register(id_b.clone(), Arc::clone(&flag_b)).unwrap();
 
         // Duplicate active operationId must be rejected
-        assert!(UninstallCancelGuard::register(id_a.clone(), Arc::new(AtomicBool::new(false))).is_err());
+        assert!(
+            UninstallCancelGuard::register(id_a.clone(), Arc::new(AtomicBool::new(false))).is_err()
+        );
 
         // Missing operationId -> 400
         let backend = build_test_backend();
-        let missing = dispatch_api(&backend, "POST", "/api/programs/uninstall/cancel", Some(json!({})), None).await;
+        let missing = dispatch_api(
+            &backend,
+            "POST",
+            "/api/programs/uninstall/cancel",
+            Some(json!({})),
+            None,
+        )
+        .await;
         assert_eq!(missing.status, 400);
 
         // Unknown operationId -> 200 cancelled:false
@@ -6164,6 +6372,10 @@ mod tests {
         .await;
         assert_eq!(resp.status, 200);
         assert!(resp.body.get("report").is_some());
-        assert!(resp.body.get("warnings").and_then(Value::as_array).is_some());
+        assert!(resp
+            .body
+            .get("warnings")
+            .and_then(Value::as_array)
+            .is_some());
     }
 }

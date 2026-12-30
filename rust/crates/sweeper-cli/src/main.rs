@@ -18,8 +18,8 @@ use sweeper_core::cli_parser::{
 use sweeper_core::leftovers::{
     clean_leftovers, is_file_delete_mode_supported, is_file_leftover_category, list_pending_scans,
     registry::RegistryCoverageState, remove_pending_scan, scan_leftovers, Coverage,
-    LeftoverCleanRequest, LeftoverDeleteMode, LeftoverItem, LeftoverScanLevel,
-    LeftoverScanReport, LeftoverScanRequest,
+    LeftoverCleanRequest, LeftoverDeleteMode, LeftoverItem, LeftoverScanLevel, LeftoverScanReport,
+    LeftoverScanRequest,
 };
 use sweeper_core::programs::{
     list_browser_extensions, list_desktop_programs, list_traced_programs, list_uwp_apps,
@@ -386,7 +386,10 @@ async fn write_export_safely(raw_path: &str, content: &[u8]) -> Result<PathBuf, 
             .map_err(|e| format!("Export worker error: {e}"))?
             .map_err(|e| format!("Failed to create temporary export file: {e}"))?;
 
-    if let Err(err) = std_file.write_all(content).and_then(|()| std_file.sync_all()) {
+    if let Err(err) = std_file
+        .write_all(content)
+        .and_then(|()| std_file.sync_all())
+    {
         drop(std_file);
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return Err(format!("Failed to write export contents: {err}"));
@@ -494,9 +497,8 @@ fn enumerate_hunter_targets_native() -> Vec<HunterWindowEntry> {
         if !h_proc.is_null() {
             let mut path_buf = vec![0u16; 1024];
             let mut size = path_buf.len() as u32;
-            let ok = unsafe {
-                QueryFullProcessImageNameW(h_proc, 0, path_buf.as_mut_ptr(), &mut size)
-            };
+            let ok =
+                unsafe { QueryFullProcessImageNameW(h_proc, 0, path_buf.as_mut_ptr(), &mut size) };
             if ok != 0 && size > 0 {
                 exe_path = String::from_utf16_lossy(&path_buf[..size as usize]);
             }
@@ -582,8 +584,10 @@ async fn execute_xcmd_list(
     println!("{header}");
     println!("{}", "-".repeat(header.chars().count().min(160)));
 
-    let interactive_pause =
-        page_pause && !opts.dry_run && std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+    let interactive_pause = page_pause
+        && !opts.dry_run
+        && std::io::stdout().is_terminal()
+        && std::io::stdin().is_terminal();
 
     for (idx, prog) in programs.iter().enumerate() {
         let mut row = format!(
@@ -638,8 +642,8 @@ fn find_matching_program<'a>(
     let candidates: Vec<&InstalledProgram> = programs
         .iter()
         .filter(|p| {
-            let name_match =
-                p.name.eq_ignore_ascii_case(program_name) || p.id.eq_ignore_ascii_case(program_name);
+            let name_match = p.name.eq_ignore_ascii_case(program_name)
+                || p.id.eq_ignore_ascii_case(program_name);
             let arch_match = arch_filter
                 .map(|af| p.arch.eq_ignore_ascii_case(af))
                 .unwrap_or(true);
@@ -715,8 +719,7 @@ fn select_cli_leftovers(
         applicable_items.push(item);
     }
 
-    let all_items_covered =
-        skipped_unsupported_files == 0 && applicable_items.len() == total_items;
+    let all_items_covered = skipped_unsupported_files == 0 && applicable_items.len() == total_items;
 
     CliLeftoverSelection {
         applicable_items,
@@ -908,12 +911,12 @@ async fn execute_traced_uninstall(log_name: String, opts: GlobalOptions) -> Exit
     let pending_match = pending_list.into_iter().find(|p| {
         p.program_name.eq_ignore_ascii_case(&log_name) || p.id.eq_ignore_ascii_case(&log_name)
     });
-    let traced_match = traced_list.into_iter().find(|p| {
-        p.name.eq_ignore_ascii_case(&log_name) || p.id.eq_ignore_ascii_case(&log_name)
-    });
-    let desktop_match = desktop_list.iter().find(|p| {
-        p.name.eq_ignore_ascii_case(&log_name) || p.id.eq_ignore_ascii_case(&log_name)
-    });
+    let traced_match = traced_list
+        .into_iter()
+        .find(|p| p.name.eq_ignore_ascii_case(&log_name) || p.id.eq_ignore_ascii_case(&log_name));
+    let desktop_match = desktop_list
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(&log_name) || p.id.eq_ignore_ascii_case(&log_name));
 
     if opts.dry_run {
         if let Some(ref pending) = pending_match {
@@ -1094,7 +1097,11 @@ async fn execute_export_list(
 
     match write_export_safely(&file_path, rendered.as_bytes()).await {
         Ok(dest) => {
-            println!("Exported {} program(s) to {}", programs.len(), dest.display());
+            println!(
+                "Exported {} program(s) to {}",
+                programs.len(),
+                dest.display()
+            );
             ExitCode::SUCCESS
         }
         Err(err) => {
@@ -1116,9 +1123,8 @@ async fn execute_windows_apps(app_names: Vec<String>, opts: GlobalOptions) -> Ex
         for app in &candidates {
             let id_low = app.id.to_ascii_lowercase();
             let name_low = app.name.to_ascii_lowercase();
-            let is_match = name_low == req_low
-                || id_low == req_low
-                || id_low.starts_with(&req_prefix);
+            let is_match =
+                name_low == req_low || id_low == req_low || id_low.starts_with(&req_prefix);
             if is_match && seen_ids.insert(app.id.clone()) {
                 matched.push(app.clone());
             }
@@ -1152,7 +1158,10 @@ async fn execute_windows_apps(app_names: Vec<String>, opts: GlobalOptions) -> Ex
 
     let names_summary: Vec<&str> = matched.iter().map(|a| a.name.as_str()).collect();
     if !confirm_action(
-        &format!("Uninstall Windows/watched app(s): {}?", names_summary.join(", ")),
+        &format!(
+            "Uninstall Windows/watched app(s): {}?",
+            names_summary.join(", ")
+        ),
         opts.yes,
     ) {
         eprintln!("Aborted.");
@@ -1541,18 +1550,17 @@ async fn async_main() -> ExitCode {
                 execute_standard_uninstall(program_name, install_path, mode, architecture, opts)
                     .await
             }
-            ParsedCliCommand::TracedUninstall { binary: _, log_name } => {
-                execute_traced_uninstall(log_name, opts).await
-            }
+            ParsedCliCommand::TracedUninstall {
+                binary: _,
+                log_name,
+            } => execute_traced_uninstall(log_name, opts).await,
             ParsedCliCommand::ExportList {
                 binary: _,
                 file_path,
                 include_all,
                 include_traced,
                 format,
-            } => {
-                execute_export_list(file_path, include_all, include_traced, format, opts).await
-            }
+            } => execute_export_list(file_path, include_all, include_traced, format, opts).await,
             ParsedCliCommand::WindowsApps {
                 binary: _,
                 app_names,
@@ -1656,7 +1664,11 @@ mod tests {
         assert!(xls.contains("&lt;script&gt;"));
     }
 
-    fn fake_item(id: &str, category: sweeper_core::leftovers::LeftoverCategory, selected: bool) -> LeftoverItem {
+    fn fake_item(
+        id: &str,
+        category: sweeper_core::leftovers::LeftoverCategory,
+        selected: bool,
+    ) -> LeftoverItem {
         let mut decision = sweeper_core::leftovers::Decision::default();
         decision.selectable = true;
         LeftoverItem {

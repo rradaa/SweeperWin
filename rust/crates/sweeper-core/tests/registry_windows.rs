@@ -67,15 +67,22 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
     let fake_install = format!(r"C:\Program Files\SweeperWinTestNonExistent_{nonce}");
     let fake_exe = format!(r"{fake_install}\testapp.exe");
     let val_name = format!(r"{fake_install}\launcher");
-    assert!(root_k.set_value(&val_name, &format!(r#""{fake_exe}""#)).is_ok());
-    assert!(root_k.set_value("ExePath", &format!(r#""{fake_exe}""#)).is_ok());
+    assert!(root_k
+        .set_value(&val_name, &format!(r#""{fake_exe}""#))
+        .is_ok());
+    assert!(root_k
+        .set_value("ExePath", &format!(r#""{fake_exe}""#))
+        .is_ok());
     assert!(root_k.set_value("InstallDir", &fake_install).is_ok());
     assert!(root_k.set_value("SiblingKeep", &"preserve-me").is_ok());
     drop(root_k);
 
     let child_sub = format!(r"{root_sub}\ClassedChild");
     let child_w: Vec<u16> = child_sub.encode_utf16().chain(std::iter::once(0)).collect();
-    let class_w: Vec<u16> = "SweeperClass".encode_utf16().chain(std::iter::once(0)).collect();
+    let class_w: Vec<u16> = "SweeperClass"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut h_child: *mut c_void = null_mut();
     let mut disp: u32 = 0;
     let rc = unsafe {
@@ -97,7 +104,10 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
     }
 
     let backend = WindowsRegistryBackend::new();
-    assert!(backend.supports_transactions(), "KTM transactions required for Windows acceptance test");
+    assert!(
+        backend.supports_transactions(),
+        "KTM transactions required for Windows acceptance test"
+    );
 
     let Ok(tmp_dir) = tempfile::tempdir() else {
         panic!("failed to create tempdir for backup storage");
@@ -109,7 +119,10 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
         view: View::Shared,
         access_view: AccessView::Native,
         subkey: root_sub.clone(),
-        subkey_utf16: root_sub.split('\\').map(|s| s.encode_utf16().collect()).collect(),
+        subkey_utf16: root_sub
+            .split('\\')
+            .map(|s| s.encode_utf16().collect())
+            .collect(),
     };
     let child_id = RegKeyId {
         hive: Hive::Hkcu,
@@ -117,13 +130,20 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
         view: View::Shared,
         access_view: AccessView::Native,
         subkey: child_sub.clone(),
-        subkey_utf16: child_sub.split('\\').map(|s| s.encode_utf16().collect()).collect(),
+        subkey_utf16: child_sub
+            .split('\\')
+            .map(|s| s.encode_utf16().collect())
+            .collect(),
     };
-    assert_eq!(backend.read_key_class(&child_id).ok().flatten().as_deref(), Some("SweeperClass"));
+    assert_eq!(
+        backend.read_key_class(&child_id).ok().flatten().as_deref(),
+        Some("SweeperClass")
+    );
 
     // Use PRODUCTION pre-uninstall inventory capture!
     let cancel = AtomicBool::new(false);
-    let pre_trees = capture_pre_uninstall_registry_inventory(&backend, std::slice::from_ref(&root_id), &cancel);
+    let pre_trees =
+        capture_pre_uninstall_registry_inventory(&backend, std::slice::from_ref(&root_id), &cancel);
     assert_eq!(pre_trees.len(), 1);
     let mut known_tree_keys: HashMap<String, HashSet<String>> = HashMap::new();
     let mut known_values: HashMap<String, HashSet<String>> = HashMap::new();
@@ -158,7 +178,13 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
     let tracker = RegistryProgressTracker::new("win-acc", Arc::new(AtomicBool::new(false)));
 
     // 1. REAL single-value delete -> verify absent & siblings preserved -> restore -> AlreadyRestored!
-    let val_walk = run_walk_on_roots(&backend, std::slice::from_ref(&root_id), &cfg, &tracker, &cancel);
+    let val_walk = run_walk_on_roots(
+        &backend,
+        std::slice::from_ref(&root_id),
+        &cfg,
+        &tracker,
+        &cancel,
+    );
     let Some(val_finding) = val_walk
         .findings
         .into_iter()
@@ -171,7 +197,10 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
         "expected natural single-value score >= 90, got {}",
         val_finding.score
     );
-    assert!(val_finding.selectable, "expected single value finding to be selectable");
+    assert!(
+        val_finding.selectable,
+        "expected single value finding to be selectable"
+    );
     assert_eq!(val_finding.operation, RegistryOperation::DeleteValue);
 
     let val_plan = build_registry_plan(
@@ -199,26 +228,55 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
         &tracker,
         &cancel,
     );
-    assert_eq!(val_del.verified_removed_count, 1, "expected single value delete to succeed: {:?}", val_del.results);
+    assert_eq!(
+        val_del.verified_removed_count, 1,
+        "expected single value delete to succeed: {:?}",
+        val_del.results
+    );
     let Some(val_bkp_id) = val_del.backup_id else {
         panic!("expected mandatory backup_id for single value delete");
     };
-    assert!(matches!(backend.read_value(&root_id, &val_name), Err(RegistryError::NotFound)));
+    assert!(matches!(
+        backend.read_value(&root_id, &val_name),
+        Err(RegistryError::NotFound)
+    ));
     assert!(backend.read_value(&root_id, "SiblingKeep").is_ok());
     assert!(backend.read_value(&root_id, "InstallDir").is_ok());
     assert!(matches!(backend.key_exists(&child_id), Ok(true)));
 
-    let vr1 = restore_registry_backup_checked(&backend, &storage, &val_bkp_id, &[], true, &tracker, &cancel);
+    let vr1 = restore_registry_backup_checked(
+        &backend,
+        &storage,
+        &val_bkp_id,
+        &[],
+        true,
+        &tracker,
+        &cancel,
+    );
     assert_eq!(vr1.len(), 1);
     assert_eq!(vr1[0].status, RegistryItemStatus::Restored);
     assert!(backend.read_value(&root_id, &val_name).is_ok());
 
-    let vr2 = restore_registry_backup_checked(&backend, &storage, &val_bkp_id, &[], true, &tracker, &cancel);
+    let vr2 = restore_registry_backup_checked(
+        &backend,
+        &storage,
+        &val_bkp_id,
+        &[],
+        true,
+        &tracker,
+        &cancel,
+    );
     assert_eq!(vr2.len(), 1);
     assert_eq!(vr2[0].status, RegistryItemStatus::AlreadyRestored);
 
     // 2. REAL tree delete -> verify absent -> restore -> verify class name & siblings -> AlreadyRestored!
-    let walk_out = run_walk_on_roots(&backend, std::slice::from_ref(&root_id), &cfg, &tracker, &cancel);
+    let walk_out = run_walk_on_roots(
+        &backend,
+        std::slice::from_ref(&root_id),
+        &cfg,
+        &tracker,
+        &cancel,
+    );
     let Some(tree_finding) = walk_out
         .findings
         .into_iter()
@@ -226,8 +284,15 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
     else {
         panic!("expected walk to discover root tree finding");
     };
-    assert!(tree_finding.score >= 90, "expected natural score >= 90, got {}", tree_finding.score);
-    assert!(tree_finding.selectable, "expected dedicated tree finding to be selectable");
+    assert!(
+        tree_finding.score >= 90,
+        "expected natural score >= 90, got {}",
+        tree_finding.score
+    );
+    assert!(
+        tree_finding.selectable,
+        "expected dedicated tree finding to be selectable"
+    );
     assert_eq!(tree_finding.operation, RegistryOperation::DeleteTree);
 
     let plan = build_registry_plan(
@@ -246,26 +311,45 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
         true,
         vec![("real-tree-1".into(), tree_finding)],
     );
-    let exec = execute_registry_plan(&backend, &storage, &plan, &["real-tree-1".into()], false, &tracker, &cancel);
+    let exec = execute_registry_plan(
+        &backend,
+        &storage,
+        &plan,
+        &["real-tree-1".into()],
+        false,
+        &tracker,
+        &cancel,
+    );
     assert_eq!(exec.verified_removed_count, 1);
     let Some(bkp_id) = exec.backup_id else {
         panic!("expected mandatory backup_id");
     };
     assert!(matches!(backend.key_exists(&root_id), Ok(false)));
 
-    let r1 = restore_registry_backup_checked(&backend, &storage, &bkp_id, &[], true, &tracker, &cancel);
+    let r1 =
+        restore_registry_backup_checked(&backend, &storage, &bkp_id, &[], true, &tracker, &cancel);
     assert_eq!(r1.len(), 1);
     assert_eq!(r1[0].status, RegistryItemStatus::Restored);
     assert!(matches!(backend.key_exists(&child_id), Ok(true)));
-    assert_eq!(backend.read_key_class(&child_id).ok().flatten().as_deref(), Some("SweeperClass"));
+    assert_eq!(
+        backend.read_key_class(&child_id).ok().flatten().as_deref(),
+        Some("SweeperClass")
+    );
     assert!(backend.read_value(&root_id, "SiblingKeep").is_ok());
     assert!(backend.read_value(&root_id, &val_name).is_ok());
 
-    let r2 = restore_registry_backup_checked(&backend, &storage, &bkp_id, &[], true, &tracker, &cancel);
+    let r2 =
+        restore_registry_backup_checked(&backend, &storage, &bkp_id, &[], true, &tracker, &cancel);
     assert_eq!(r2[0].status, RegistryItemStatus::AlreadyRestored);
 
     // 3. REAL mid-transaction concurrent write conflict strictly between last in-tx read and mutations/commit!
-    let conflict_walk = run_walk_on_roots(&backend, std::slice::from_ref(&root_id), &cfg, &tracker, &cancel);
+    let conflict_walk = run_walk_on_roots(
+        &backend,
+        std::slice::from_ref(&root_id),
+        &cfg,
+        &tracker,
+        &cancel,
+    );
     let Some(conflict_tree_finding) = conflict_walk
         .findings
         .into_iter()
@@ -292,19 +376,19 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
     let root_for_hook = root_sub;
     let hook_err = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
     let hook_err_c = hook_err.clone();
-    let hook = move |_id: &str| {
-        match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(&root_for_hook, KEY_ALL_ACCESS) {
-            Ok(rk) => {
-                if let Err(e) = rk.set_value("MidTxConcurrent", &"must-survive") {
-                    if let Ok(mut g) = hook_err_c.lock() {
-                        *g = Some(format!("set_value err: {e} (raw={:?})", e.raw_os_error()));
-                    }
+    let hook = move |_id: &str| match RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(&root_for_hook, KEY_ALL_ACCESS)
+    {
+        Ok(rk) => {
+            if let Err(e) = rk.set_value("MidTxConcurrent", &"must-survive") {
+                if let Ok(mut g) = hook_err_c.lock() {
+                    *g = Some(format!("set_value err: {e} (raw={:?})", e.raw_os_error()));
                 }
             }
-            Err(e) => {
-                if let Ok(mut g) = hook_err_c.lock() {
-                    *g = Some(format!("open err: {e} (raw={:?})", e.raw_os_error()));
-                }
+        }
+        Err(e) => {
+            if let Ok(mut g) = hook_err_c.lock() {
+                *g = Some(format!("open err: {e} (raw={:?})", e.raw_os_error()));
             }
         }
     };
@@ -319,8 +403,15 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
         Some(&hook),
     );
     let herr = hook_err.lock().ok().and_then(|g| g.clone());
-    assert!(herr.is_none(), "concurrent writer hook must succeed: {herr:?}");
-    assert_eq!(conflict_exec.verified_removed_count, 0, "conflict must delete nothing: {:?}", conflict_exec.results);
+    assert!(
+        herr.is_none(),
+        "concurrent writer hook must succeed: {herr:?}"
+    );
+    assert_eq!(
+        conflict_exec.verified_removed_count, 0,
+        "conflict must delete nothing: {:?}",
+        conflict_exec.results
+    );
     assert_eq!(conflict_exec.results.len(), 1);
     assert_eq!(
         conflict_exec.results[0].status,
@@ -332,7 +423,13 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
         backend.read_value(&root_id, "MidTxConcurrent").is_ok(),
         "concurrent value must survive"
     );
-    assert!(matches!(backend.key_exists(&child_id), Ok(true)), "rollback must preserve child key");
-    assert_eq!(backend.read_key_class(&child_id).ok().flatten().as_deref(), Some("SweeperClass"));
+    assert!(
+        matches!(backend.key_exists(&child_id), Ok(true)),
+        "rollback must preserve child key"
+    );
+    assert_eq!(
+        backend.read_key_class(&child_id).ok().flatten().as_deref(),
+        Some("SweeperClass")
+    );
     assert!(backend.read_value(&root_id, "SiblingKeep").is_ok());
 }

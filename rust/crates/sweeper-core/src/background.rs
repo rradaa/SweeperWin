@@ -9,7 +9,9 @@ use rand::RngCore;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::error::{Result, SweeperError};
-use crate::scanner::{execute_cleanup, run_deep_scan, CleanupParams, DeepScanParams, UserApprovedFiles};
+use crate::scanner::{
+    execute_cleanup, run_deep_scan, CleanupParams, DeepScanParams, UserApprovedFiles,
+};
 use crate::schedule::{compute_next_run, ScheduleTimeInput};
 use crate::shredder::execute_shred_batch;
 use crate::store::{AppStore, BackgroundScanPatch};
@@ -271,12 +273,14 @@ impl BackgroundDaemon {
 
             let mut cat_map: HashMap<JunkCategoryId, CleanupCategoryResult> = HashMap::new();
             for file in &scan.files {
-                let bucket = cat_map.entry(file.category_id).or_insert(CleanupCategoryResult {
-                    category_id: file.category_id,
-                    files_deleted: 0,
-                    bytes_freed: 0,
-                    errors: 0,
-                });
+                let bucket = cat_map
+                    .entry(file.category_id)
+                    .or_insert(CleanupCategoryResult {
+                        category_id: file.category_id,
+                        files_deleted: 0,
+                        bytes_freed: 0,
+                        errors: 0,
+                    });
                 if let Some(entry) = result_by_display.get(file.display_path.as_str()) {
                     if entry.success {
                         bucket.files_deleted += 1;
@@ -416,7 +420,10 @@ impl BackgroundDaemon {
             loop {
                 interval.tick().await;
                 if let Err(err) = daemon.tick().await {
-                    crate::windows_system::log_local_error("daemon", &format!("Daemon tick failed: {err}"));
+                    crate::windows_system::log_local_error(
+                        "daemon",
+                        &format!("Daemon tick failed: {err}"),
+                    );
                 }
             }
         })
@@ -431,11 +438,7 @@ impl BackgroundDaemon {
     }
 
     /// Evaluates background scans and schedules for the provided timestamp and idle duration.
-    pub async fn tick_with_inputs(
-        &self,
-        now: DateTime<Utc>,
-        idle_secs: Option<u64>,
-    ) -> Result<()> {
+    pub async fn tick_with_inputs(&self, now: DateTime<Utc>, idle_secs: Option<u64>) -> Result<()> {
         const MIN_IDLE_SECS: u64 = 300;
         const WAKE_JUMP_SECS: i64 = 120;
         const OVERDUE_ADVANCE_MINS: i64 = 30;
@@ -573,7 +576,10 @@ impl BackgroundDaemon {
 
         for id in due_ids {
             if let Err(err) = self.execute_schedule_now(&id).await {
-                crate::windows_system::log_local_error("daemon", &format!("Schedule {id} failed: {err}"));
+                crate::windows_system::log_local_error(
+                    "daemon",
+                    &format!("Schedule {id} failed: {err}"),
+                );
             }
         }
         Ok(())
@@ -683,22 +689,41 @@ mod tests {
         // Tick 1 with idle_secs = None: OnIdle must NOT run; stale/rollback/bad must be repaired/advanced.
         daemon.tick_with_inputs(base_now, None).await.unwrap();
         let after_t1 = store.load_state().await.unwrap();
-        assert!(after_t1.reports.is_empty(), "OnIdle must not fire when idle_secs is None");
-        let s_idle = after_t1.schedules.iter().find(|s| s.id == "sched_idle").unwrap();
+        assert!(
+            after_t1.reports.is_empty(),
+            "OnIdle must not fire when idle_secs is None"
+        );
+        let s_idle = after_t1
+            .schedules
+            .iter()
+            .find(|s| s.id == "sched_idle")
+            .unwrap();
         assert_eq!(s_idle.next_run_at, due_idle_iso);
 
         for sid in ["sched_stale", "sched_rollback", "sched_bad"] {
             let s = after_t1.schedules.iter().find(|x| x.id == sid).unwrap();
-            let parsed = DateTime::parse_from_rfc3339(&s.next_run_at).unwrap().with_timezone(&Utc);
+            let parsed = DateTime::parse_from_rfc3339(&s.next_run_at)
+                .unwrap()
+                .with_timezone(&Utc);
             assert!(parsed > base_now, "{sid} should be repaired to future");
-            assert!(parsed <= base_now + chrono::Duration::days(2), "{sid} should be within cadence horizon");
+            assert!(
+                parsed <= base_now + chrono::Duration::days(2),
+                "{sid} should be within cadence horizon"
+            );
         }
 
         // Tick 2 with +180s wake jump & idle_secs = 600: OnIdle must be deferred due to wake jump!
         let wake_now = base_now + chrono::Duration::seconds(180);
         daemon.tick_with_inputs(wake_now, Some(600)).await.unwrap();
         let after_t2 = store.load_state().await.unwrap();
-        let s_idle2 = after_t2.schedules.iter().find(|s| s.id == "sched_idle").unwrap();
-        assert!(s_idle2.last_run_at.is_none(), "OnIdle must be deferred on wake jump");
+        let s_idle2 = after_t2
+            .schedules
+            .iter()
+            .find(|s| s.id == "sched_idle")
+            .unwrap();
+        assert!(
+            s_idle2.last_run_at.is_none(),
+            "OnIdle must be deferred on wake jump"
+        );
     }
 }

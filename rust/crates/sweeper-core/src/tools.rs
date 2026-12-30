@@ -110,7 +110,14 @@ fn user_scan_roots() -> Vec<PathBuf> {
         .ok()
         .map(PathBuf::from);
     if let Some(h) = home {
-        for sub in ["Downloads", "Documents", "Desktop", "Pictures", "Videos", "Music"] {
+        for sub in [
+            "Downloads",
+            "Documents",
+            "Desktop",
+            "Pictures",
+            "Videos",
+            "Music",
+        ] {
             let p = h.join(sub);
             if p.is_dir() {
                 roots.push(p);
@@ -133,7 +140,8 @@ fn hash_file_partial(path: &Path, file_size: u64) -> Option<String> {
     hasher.update(&buf[..n]);
 
     if file_size > (PARTIAL_HASH_WINDOW as u64) * 2 {
-        file.seek(SeekFrom::End(-(PARTIAL_HASH_WINDOW as i64))).ok()?;
+        file.seek(SeekFrom::End(-(PARTIAL_HASH_WINDOW as i64)))
+            .ok()?;
         let tail_n = file.read(&mut buf).ok()?;
         hasher.update(&buf[..tail_n]);
     }
@@ -381,7 +389,8 @@ fn walk_files_bounded_cancellable_filtered(
                 continue;
             };
             for entry in entries.flatten() {
-                if is_cancelled(cancel) || results.len() >= root_quota || results.len() >= max_files {
+                if is_cancelled(cancel) || results.len() >= root_quota || results.len() >= max_files
+                {
                     break;
                 }
                 let Ok(ft) = entry.file_type() else {
@@ -432,7 +441,10 @@ pub fn scan_duplicates_in_roots_cancellable(
             groups: Vec::new(),
             duplicate_count: 0,
             reclaimable_bytes: 0,
-            scanned_paths: roots.iter().map(|r| r.to_string_lossy().into_owned()).collect(),
+            scanned_paths: roots
+                .iter()
+                .map(|r| r.to_string_lossy().into_owned())
+                .collect(),
         };
     }
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
@@ -483,7 +495,10 @@ pub fn scan_duplicates_in_roots_cancellable(
             groups: Vec::new(),
             duplicate_count: 0,
             reclaimable_bytes: 0,
-            scanned_paths: roots.iter().map(|r| r.to_string_lossy().into_owned()).collect(),
+            scanned_paths: roots
+                .iter()
+                .map(|r| r.to_string_lossy().into_owned())
+                .collect(),
         };
     }
     let mut by_partial: HashMap<(u64, String), Vec<PathBuf>> = HashMap::new();
@@ -511,7 +526,10 @@ pub fn scan_duplicates_in_roots_cancellable(
             groups: Vec::new(),
             duplicate_count: 0,
             reclaimable_bytes: 0,
-            scanned_paths: roots.iter().map(|r| r.to_string_lossy().into_owned()).collect(),
+            scanned_paths: roots
+                .iter()
+                .map(|r| r.to_string_lossy().into_owned())
+                .collect(),
         };
     }
     let mut by_hash: HashMap<(u64, String), Vec<String>> = HashMap::new();
@@ -601,7 +619,10 @@ pub async fn scan_duplicates() -> DuplicateScanResult {
 /// Deletes duplicate copies confined to `allowed_roots` (rejecting symlinks, reparse/offline
 /// nodes, out-of-root paths, excluded paths, and ALWAYS retaining at least one physical copy
 /// per duplicate group).
-pub async fn clean_duplicates_in_roots(paths: Vec<String>, allowed_roots: &[PathBuf]) -> (usize, u64) {
+pub async fn clean_duplicates_in_roots(
+    paths: Vec<String>,
+    allowed_roots: &[PathBuf],
+) -> (usize, u64) {
     let _op_guard = crate::CriticalOpGuard::enter();
     let mut removed = 0usize;
     let mut freed = 0u64;
@@ -678,13 +699,8 @@ pub async fn clean_duplicates_in_roots(paths: Vec<String>, allowed_roots: &[Path
         // Check if unrequested physical copies exist in allowed_roots for any group.
         let mut external_copies: HashSet<(u64, String)> = HashSet::new();
         if by_hash.values().any(|v| v.len() > 1) || !by_hash.is_empty() {
-            let disk_files = walk_files_bounded_cancellable_filtered(
-                &roots_for_check,
-                4,
-                8_000,
-                None,
-                None,
-            );
+            let disk_files =
+                walk_files_bounded_cancellable_filtered(&roots_for_check, 4, 8_000, None, None);
             for (dp, dsz) in disk_files {
                 if !target_sizes.contains(&dsz) {
                     continue;
@@ -785,18 +801,36 @@ pub async fn list_autorun_items() -> Vec<AutorunItem> {
                     for (name, val) in key.enum_values().flatten() {
                         let trimmed = name.trim();
                         if !trimmed.is_empty() && !val.bytes.is_empty() {
-                            map.insert(trimmed.to_lowercase(), is_startup_approved_enabled(&val.bytes));
+                            map.insert(
+                                trimmed.to_lowercase(),
+                                is_startup_approved_enabled(&val.bytes),
+                            );
                         }
                     }
                 }
                 map
             };
 
-            let approved_hkcu_run = read_approved_map(&hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
-            let approved_hkcu_startup = read_approved_map(&hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder");
-            let approved_hklm_run = read_approved_map(&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
-            let approved_hklm_run32 = read_approved_map(&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32");
-            let approved_hklm_startup = read_approved_map(&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder");
+            let approved_hkcu_run = read_approved_map(
+                &hkcu,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+            );
+            let approved_hkcu_startup = read_approved_map(
+                &hkcu,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder",
+            );
+            let approved_hklm_run = read_approved_map(
+                &hklm,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+            );
+            let approved_hklm_run32 = read_approved_map(
+                &hklm,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32",
+            );
+            let approved_hklm_startup = read_approved_map(
+                &hklm,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder",
+            );
 
             type AutorunRegSpec<'a> = (
                 &'a RegKey,
@@ -806,18 +840,90 @@ pub async fn list_autorun_items() -> Vec<AutorunItem> {
                 Option<&'a HashMap<String, bool>>,
             );
             let reg_specs: &[AutorunRegSpec<'_>] = &[
-                (&hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", r"HKCU\Run", true, Some(&approved_hkcu_run)),
-                (&hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", r"HKCU\RunOnce", true, None),
-                (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", r"HKLM\Run", true, Some(&approved_hklm_run)),
-                (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", r"HKLM\RunOnce", true, None),
-                (&hklm, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", r"HKLM\WOW6432\Run", true, Some(&approved_hklm_run32)),
-                (&hklm, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce", r"HKLM\WOW6432\RunOnce", true, None),
-                (&hkcu, r"SOFTWARE\SweeperWin\DisabledAutorun", r"HKCU\Run (Devre Dışı)", false, None),
-                (&hkcu, r"SOFTWARE\SweeperWin\DisabledAutorunRunOnce", r"HKCU\RunOnce (Devre Dışı)", false, None),
-                (&hklm, r"SOFTWARE\SweeperWin\DisabledAutorun", r"HKLM\Run (Devre Dışı)", false, None),
-                (&hklm, r"SOFTWARE\SweeperWin\DisabledAutorunRunOnce", r"HKLM\RunOnce (Devre Dışı)", false, None),
-                (&hklm, r"SOFTWARE\SweeperWin\DisabledAutorunWow", r"HKLM\WOW6432\Run (Devre Dışı)", false, None),
-                (&hklm, r"SOFTWARE\SweeperWin\DisabledAutorunWowRunOnce", r"HKLM\WOW6432\RunOnce (Devre Dışı)", false, None),
+                (
+                    &hkcu,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                    r"HKCU\Run",
+                    true,
+                    Some(&approved_hkcu_run),
+                ),
+                (
+                    &hkcu,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+                    r"HKCU\RunOnce",
+                    true,
+                    None,
+                ),
+                (
+                    &hklm,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                    r"HKLM\Run",
+                    true,
+                    Some(&approved_hklm_run),
+                ),
+                (
+                    &hklm,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+                    r"HKLM\RunOnce",
+                    true,
+                    None,
+                ),
+                (
+                    &hklm,
+                    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+                    r"HKLM\WOW6432\Run",
+                    true,
+                    Some(&approved_hklm_run32),
+                ),
+                (
+                    &hklm,
+                    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce",
+                    r"HKLM\WOW6432\RunOnce",
+                    true,
+                    None,
+                ),
+                (
+                    &hkcu,
+                    r"SOFTWARE\SweeperWin\DisabledAutorun",
+                    r"HKCU\Run (Devre Dışı)",
+                    false,
+                    None,
+                ),
+                (
+                    &hkcu,
+                    r"SOFTWARE\SweeperWin\DisabledAutorunRunOnce",
+                    r"HKCU\RunOnce (Devre Dışı)",
+                    false,
+                    None,
+                ),
+                (
+                    &hklm,
+                    r"SOFTWARE\SweeperWin\DisabledAutorun",
+                    r"HKLM\Run (Devre Dışı)",
+                    false,
+                    None,
+                ),
+                (
+                    &hklm,
+                    r"SOFTWARE\SweeperWin\DisabledAutorunRunOnce",
+                    r"HKLM\RunOnce (Devre Dışı)",
+                    false,
+                    None,
+                ),
+                (
+                    &hklm,
+                    r"SOFTWARE\SweeperWin\DisabledAutorunWow",
+                    r"HKLM\WOW6432\Run (Devre Dışı)",
+                    false,
+                    None,
+                ),
+                (
+                    &hklm,
+                    r"SOFTWARE\SweeperWin\DisabledAutorunWowRunOnce",
+                    r"HKLM\WOW6432\RunOnce (Devre Dışı)",
+                    false,
+                    None,
+                ),
             ];
 
             for &(root, sub, loc, default_enabled, approved_opt) in reg_specs {
@@ -849,7 +955,12 @@ pub async fn list_autorun_items() -> Vec<AutorunItem> {
                 }
             }
 
-            let mut folder_specs: Vec<(PathBuf, &'static str, &'static str, &HashMap<String, bool>)> = Vec::new();
+            let mut folder_specs: Vec<(
+                PathBuf,
+                &'static str,
+                &'static str,
+                &HashMap<String, bool>,
+            )> = Vec::new();
             if let Ok(appdata) = std::env::var("APPDATA") {
                 folder_specs.push((
                     PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Startup"),
@@ -883,7 +994,10 @@ pub async fn list_autorun_items() -> Vec<AutorunItem> {
                     }
                     let (clean_slice, disabled_by_ext) = strip_disabled_suffix_ci(&raw_name);
                     let clean_name = clean_slice.to_string();
-                    let approved_ok = amap.get(&clean_name.to_lowercase()).copied().unwrap_or(true);
+                    let approved_ok = amap
+                        .get(&clean_name.to_lowercase())
+                        .copied()
+                        .unwrap_or(true);
                     items.push(AutorunItem {
                         id: format!("{prefix}{raw_name}"),
                         name: clean_name,
@@ -982,14 +1096,22 @@ pub async fn list_autorun_items() -> Vec<AutorunItem> {
 /// using native `winreg` / filesystem calls instead of spawning PowerShell.
 pub async fn toggle_autorun_item(id: &str, name: &str, enable: bool) -> Result<bool> {
     if name.trim().is_empty() || name.contains('\0') || name.contains('\r') || name.contains('\n') {
-        return Err(SweeperError::InvalidInput("Invalid autorun entry name.".into()));
+        return Err(SweeperError::InvalidInput(
+            "Invalid autorun entry name.".into(),
+        ));
     }
     #[cfg(windows)]
     {
         if let Some(task_path) = id.strip_prefix("task::") {
             let trimmed = task_path.trim();
-            if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains('\r') || trimmed.contains('\n') {
-                return Err(SweeperError::InvalidInput("Invalid scheduled task path.".into()));
+            if trimmed.is_empty()
+                || trimmed.contains('\0')
+                || trimmed.contains('\r')
+                || trimmed.contains('\n')
+            {
+                return Err(SweeperError::InvalidInput(
+                    "Invalid scheduled task path.".into(),
+                ));
             }
             let flag = if enable { "/ENABLE" } else { "/DISABLE" };
             let schtasks_bin = crate::windows_system::resolve_system32_binary("schtasks.exe");
@@ -1012,7 +1134,9 @@ pub async fn toggle_autorun_item(id: &str, name: &str, enable: bool) -> Result<b
                 || trimmed.contains("..")
                 || trimmed.starts_with('.')
             {
-                return Err(SweeperError::InvalidInput("Unsafe startup filename.".into()));
+                return Err(SweeperError::InvalidInput(
+                    "Unsafe startup filename.".into(),
+                ));
             }
             let is_common = id.starts_with("common_startup::");
             let ok = tokio::task::spawn_blocking(move || {
@@ -1286,7 +1410,8 @@ pub fn walk_large_files_cancellable(
             let mut local_q = VecDeque::new();
             local_q.push_back((seed_dir, seed_depth));
             while let Some((dir, depth)) = local_q.pop_front() {
-                if is_cancelled(cancel) || scanned_counter.load(Ordering::Relaxed) >= max_evaluated {
+                if is_cancelled(cancel) || scanned_counter.load(Ordering::Relaxed) >= max_evaluated
+                {
                     break;
                 }
                 let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1337,7 +1462,7 @@ pub fn walk_large_files_cancellable(
                         let sz = meta.len();
                         if sz >= min_bytes {
                             let should_push = heap.len() < 200
-                                || heap.peek().map(|r| sz > r.0.0).unwrap_or(true);
+                                || heap.peek().map(|r| sz > r.0 .0).unwrap_or(true);
                             if should_push {
                                 heap.push(std::cmp::Reverse((
                                     sz,
@@ -1353,11 +1478,13 @@ pub fn walk_large_files_cancellable(
                 }
             }
             heap.into_iter()
-                .map(|std::cmp::Reverse((size_bytes, name, path))| LargeFileItem {
-                    name,
-                    path,
-                    size_bytes,
-                })
+                .map(
+                    |std::cmp::Reverse((size_bytes, name, path))| LargeFileItem {
+                        name,
+                        path,
+                        size_bytes,
+                    },
+                )
                 .collect()
         })
         .collect();
@@ -1423,7 +1550,10 @@ pub async fn scan_large_files_cancellable(
 }
 
 /// Scans either a user-selected directory/drive or the user profile for files >= `min_size_mb`.
-pub async fn scan_large_files(min_size_mb: u64, target_path: Option<String>) -> LargeFilesScanResult {
+pub async fn scan_large_files(
+    min_size_mb: u64,
+    target_path: Option<String>,
+) -> LargeFilesScanResult {
     scan_large_files_cancellable(min_size_mb, target_path, Arc::new(AtomicBool::new(false))).await
 }
 
@@ -1591,34 +1721,202 @@ pub async fn list_context_menu_items() -> Vec<ContextMenuItem> {
             };
 
             let specs: &[(&str, &RegKey, &str, &str, &str)] = &[
-                ("HKCU", &hkcu, r"Software\Classes\*\shell", "Dosyalar", "Komut"),
-                ("HKCU", &hkcu, r"Software\Classes\*\shellex\ContextMenuHandlers", "Dosyalar", "Uzantı"),
-                ("HKCU", &hkcu, r"Software\Classes\Directory\shell", "Klasörler", "Komut"),
-                ("HKCU", &hkcu, r"Software\Classes\Directory\shellex\ContextMenuHandlers", "Klasörler", "Uzantı"),
-                ("HKCU", &hkcu, r"Software\Classes\Directory\Background\shell", "Masaüstü / Arka Plan", "Komut"),
-                ("HKCU", &hkcu, r"Software\Classes\Directory\Background\shellex\ContextMenuHandlers", "Masaüstü / Arka Plan", "Uzantı"),
-                ("HKCU", &hkcu, r"Software\Classes\DesktopBackground\shell", "Masaüstü / Arka Plan", "Komut"),
-                ("HKCU", &hkcu, r"Software\Classes\DesktopBackground\shellex\ContextMenuHandlers", "Masaüstü / Arka Plan", "Uzantı"),
-                ("HKCU", &hkcu, r"Software\Classes\Folder\shell", "Tüm Klasörler", "Komut"),
-                ("HKCU", &hkcu, r"Software\Classes\Folder\shellex\ContextMenuHandlers", "Tüm Klasörler", "Uzantı"),
-                ("HKCU", &hkcu, r"Software\Classes\Drive\shell", "Sürücüler", "Komut"),
-                ("HKCU", &hkcu, r"Software\Classes\Drive\shellex\ContextMenuHandlers", "Sürücüler", "Uzantı"),
-                ("HKCU", &hkcu, r"Software\Classes\AllFilesystemObjects\shell", "Tüm Dosya Sistemi", "Komut"),
-                ("HKCU", &hkcu, r"Software\Classes\AllFilesystemObjects\shellex\ContextMenuHandlers", "Tüm Dosya Sistemi", "Uzantı"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\*\shell", "Dosyalar", "Komut"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\*\shellex\ContextMenuHandlers", "Dosyalar", "Uzantı"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\Directory\shell", "Klasörler", "Komut"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\Directory\shellex\ContextMenuHandlers", "Klasörler", "Uzantı"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\Directory\Background\shell", "Masaüstü / Arka Plan", "Komut"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\Directory\Background\shellex\ContextMenuHandlers", "Masaüstü / Arka Plan", "Uzantı"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\DesktopBackground\shell", "Masaüstü / Arka Plan", "Komut"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\DesktopBackground\shellex\ContextMenuHandlers", "Masaüstü / Arka Plan", "Uzantı"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\Folder\shell", "Tüm Klasörler", "Komut"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\Folder\shellex\ContextMenuHandlers", "Tüm Klasörler", "Uzantı"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\Drive\shell", "Sürücüler", "Komut"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\Drive\shellex\ContextMenuHandlers", "Sürücüler", "Uzantı"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\AllFilesystemObjects\shell", "Tüm Dosya Sistemi", "Komut"),
-                ("HKLM", &hklm, r"SOFTWARE\Classes\AllFilesystemObjects\shellex\ContextMenuHandlers", "Tüm Dosya Sistemi", "Uzantı"),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\*\shell",
+                    "Dosyalar",
+                    "Komut",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\*\shellex\ContextMenuHandlers",
+                    "Dosyalar",
+                    "Uzantı",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\Directory\shell",
+                    "Klasörler",
+                    "Komut",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\Directory\shellex\ContextMenuHandlers",
+                    "Klasörler",
+                    "Uzantı",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\Directory\Background\shell",
+                    "Masaüstü / Arka Plan",
+                    "Komut",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\Directory\Background\shellex\ContextMenuHandlers",
+                    "Masaüstü / Arka Plan",
+                    "Uzantı",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\DesktopBackground\shell",
+                    "Masaüstü / Arka Plan",
+                    "Komut",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\DesktopBackground\shellex\ContextMenuHandlers",
+                    "Masaüstü / Arka Plan",
+                    "Uzantı",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\Folder\shell",
+                    "Tüm Klasörler",
+                    "Komut",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\Folder\shellex\ContextMenuHandlers",
+                    "Tüm Klasörler",
+                    "Uzantı",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\Drive\shell",
+                    "Sürücüler",
+                    "Komut",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\Drive\shellex\ContextMenuHandlers",
+                    "Sürücüler",
+                    "Uzantı",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\AllFilesystemObjects\shell",
+                    "Tüm Dosya Sistemi",
+                    "Komut",
+                ),
+                (
+                    "HKCU",
+                    &hkcu,
+                    r"Software\Classes\AllFilesystemObjects\shellex\ContextMenuHandlers",
+                    "Tüm Dosya Sistemi",
+                    "Uzantı",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\*\shell",
+                    "Dosyalar",
+                    "Komut",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\*\shellex\ContextMenuHandlers",
+                    "Dosyalar",
+                    "Uzantı",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\Directory\shell",
+                    "Klasörler",
+                    "Komut",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\Directory\shellex\ContextMenuHandlers",
+                    "Klasörler",
+                    "Uzantı",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\Directory\Background\shell",
+                    "Masaüstü / Arka Plan",
+                    "Komut",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\Directory\Background\shellex\ContextMenuHandlers",
+                    "Masaüstü / Arka Plan",
+                    "Uzantı",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\DesktopBackground\shell",
+                    "Masaüstü / Arka Plan",
+                    "Komut",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\DesktopBackground\shellex\ContextMenuHandlers",
+                    "Masaüstü / Arka Plan",
+                    "Uzantı",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\Folder\shell",
+                    "Tüm Klasörler",
+                    "Komut",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\Folder\shellex\ContextMenuHandlers",
+                    "Tüm Klasörler",
+                    "Uzantı",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\Drive\shell",
+                    "Sürücüler",
+                    "Komut",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\Drive\shellex\ContextMenuHandlers",
+                    "Sürücüler",
+                    "Uzantı",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\AllFilesystemObjects\shell",
+                    "Tüm Dosya Sistemi",
+                    "Komut",
+                ),
+                (
+                    "HKLM",
+                    &hklm,
+                    r"SOFTWARE\Classes\AllFilesystemObjects\shellex\ContextMenuHandlers",
+                    "Tüm Dosya Sistemi",
+                    "Uzantı",
+                ),
             ];
 
             let mut items = Vec::new();
@@ -1659,7 +1957,9 @@ pub async fn list_context_menu_items() -> Vec<ContextMenuItem> {
                         (cmd_str, is_enabled)
                     } else {
                         let mut guid: String = sub_key.get_value("").unwrap_or_default();
-                        if guid.trim().is_empty() && (trimmed.starts_with('{') || trimmed.starts_with("-{")) {
+                        if guid.trim().is_empty()
+                            && (trimmed.starts_with('{') || trimmed.starts_with("-{"))
+                        {
                             guid = trimmed.to_string();
                         }
                         let guid_trim = guid.trim();

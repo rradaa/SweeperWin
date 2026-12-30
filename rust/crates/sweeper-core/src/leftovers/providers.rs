@@ -3,9 +3,7 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{
-    Coverage, Issue, LeftoverItem, LeftoverScanRequest, Provider, ProviderResult, Target,
-};
+use super::{Coverage, Issue, LeftoverItem, LeftoverScanRequest, Provider, ProviderResult, Target};
 use crate::programs::InstalledProgram;
 
 /// Envelope pairing observed items with provider coverage & diagnostics.

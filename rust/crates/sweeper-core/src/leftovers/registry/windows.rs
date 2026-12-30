@@ -7,7 +7,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{EnumKeyEntry, KeyReadSnapshot, RawRegValue, RegistryBackend, RegistryError, RegistryTx};
+use super::{
+    EnumKeyEntry, KeyReadSnapshot, RawRegValue, RegistryBackend, RegistryError, RegistryTx,
+};
 use crate::leftovers::{AccessView, Hive, RegKeyId};
 
 pub struct WindowsRegistryBackend {
@@ -48,7 +50,10 @@ fn read_machine_guid() -> Option<String> {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
     use winreg::RegKey;
     RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey_with_flags(r"SOFTWARE\Microsoft\Cryptography", KEY_READ | KEY_WOW64_64KEY)
+        .open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Cryptography",
+            KEY_READ | KEY_WOW64_64KEY,
+        )
         .ok()
         .and_then(|k| k.get_value::<String, _>("MachineGuid").ok())
 }
@@ -355,12 +360,23 @@ mod win_impl {
 
     /// Walks every segment along `key` with `REG_OPTION_OPEN_LINK` and checks `is_handle_symlink`
     /// on every segment. Any symlink or symlink-query error fails closed immediately.
-    fn open_key_no_symlink_readonly(key: &RegKeyId, final_sam: u32) -> Result<OwnedHkey, RegistryError> {
+    fn open_key_no_symlink_readonly(
+        key: &RegKeyId,
+        final_sam: u32,
+    ) -> Result<OwnedHkey, RegistryError> {
         let (root, segments) = root_and_segments_w(key)?;
         let wow = wow_flag(key.access_view);
         if segments.is_empty() {
             let mut h: HKEY = null_mut();
-            let rc = unsafe { RegOpenKeyExW(root, [0u16].as_ptr(), REG_OPTION_OPEN_LINK, final_sam | wow, &mut h) };
+            let rc = unsafe {
+                RegOpenKeyExW(
+                    root,
+                    [0u16].as_ptr(),
+                    REG_OPTION_OPEN_LINK,
+                    final_sam | wow,
+                    &mut h,
+                )
+            };
             if rc != 0 {
                 return Err(map_win32_err(rc));
             }
@@ -384,7 +400,8 @@ mod win_impl {
                 seg_w.push(0);
             }
             let mut h: HKEY = null_mut();
-            let rc = unsafe { RegOpenKeyExW(parent, seg_w.as_ptr(), REG_OPTION_OPEN_LINK, sam, &mut h) };
+            let rc =
+                unsafe { RegOpenKeyExW(parent, seg_w.as_ptr(), REG_OPTION_OPEN_LINK, sam, &mut h) };
             if rc != 0 {
                 return Err(map_win32_err(rc));
             }
@@ -516,7 +533,10 @@ mod win_impl {
         Ok(Some(sd))
     }
 
-    fn enum_subkeys_handle(h: HKEY, cancel: &AtomicBool) -> Result<Vec<EnumKeyEntry>, RegistryError> {
+    fn enum_subkeys_handle(
+        h: HKEY,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<EnumKeyEntry>, RegistryError> {
         let mut out = Vec::new();
         let mut index: u32 = 0;
         let mut buf: Vec<u16> = vec![0u16; 256];
@@ -617,12 +637,12 @@ mod win_impl {
             if rc != 0 {
                 return Err(map_win32_err(rc));
             }
-            let name_slice = name_buf
-                .get(..name_len as usize)
-                .ok_or_else(|| RegistryError::CorruptData("invalid value name length".to_string()))?;
-            let data_slice = data_buf
-                .get(..data_len as usize)
-                .ok_or_else(|| RegistryError::CorruptData("invalid value data length".to_string()))?;
+            let name_slice = name_buf.get(..name_len as usize).ok_or_else(|| {
+                RegistryError::CorruptData("invalid value name length".to_string())
+            })?;
+            let data_slice = data_buf.get(..data_len as usize).ok_or_else(|| {
+                RegistryError::CorruptData("invalid value data length".to_string())
+            })?;
             let name_utf16 = name_slice.to_vec();
             let name = String::from_utf16_lossy(&name_utf16);
             out.push(RawRegValue {
@@ -799,7 +819,11 @@ mod win_impl {
             enum_values_handle(h.raw(), cancel)
         }
 
-        fn read_value(&self, key: &RegKeyId, value_name: &str) -> Result<RawRegValue, RegistryError> {
+        fn read_value(
+            &self,
+            key: &RegKeyId,
+            value_name: &str,
+        ) -> Result<RawRegValue, RegistryError> {
             let h = open_key_no_symlink_readonly(key, KEY_QUERY_VALUE)?;
             read_value_handle(h.raw(), value_name)
         }
@@ -817,7 +841,10 @@ mod win_impl {
             read_class_handle(guard.raw())
         }
 
-        fn begin_transaction(&self, description: &str) -> Result<Box<dyn RegistryTx>, RegistryError> {
+        fn begin_transaction(
+            &self,
+            description: &str,
+        ) -> Result<Box<dyn RegistryTx>, RegistryError> {
             let tx = OwnedTx::create(description)?;
             Ok(Box::new(WindowsRegistryTx { tx }))
         }
@@ -854,7 +881,11 @@ mod win_impl {
             enum_values_handle(h.raw(), cancel)
         }
 
-        fn read_value(&self, key: &RegKeyId, value_name: &str) -> Result<RawRegValue, RegistryError> {
+        fn read_value(
+            &self,
+            key: &RegKeyId,
+            value_name: &str,
+        ) -> Result<RawRegValue, RegistryError> {
             let h = open_key_tx(&self.tx, key, KEY_QUERY_VALUE, true)?;
             read_value_handle(h.raw(), value_name)
         }
@@ -985,9 +1016,8 @@ mod win_impl {
             let h = open_key_tx(&self.tx, key, WRITE_DAC | WRITE_OWNER | READ_CONTROL, true)?;
             let info =
                 OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
-            let rc = unsafe {
-                RegSetKeySecurity(h.raw(), info, sd.as_ptr() as PSECURITY_DESCRIPTOR)
-            };
+            let rc =
+                unsafe { RegSetKeySecurity(h.raw(), info, sd.as_ptr() as PSECURITY_DESCRIPTOR) };
             if rc != 0 {
                 return Err(map_win32_err(rc));
             }

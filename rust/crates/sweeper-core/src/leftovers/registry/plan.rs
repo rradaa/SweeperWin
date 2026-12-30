@@ -64,7 +64,12 @@ pub fn evaluate_active_conflicts(
     let exe_set: HashSet<String> = plan
         .program_executables
         .iter()
-        .map(|e| e.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase())
+        .map(|e| {
+            e.trim()
+                .trim_matches('"')
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+        })
         .filter(|e| !e.is_empty())
         .collect();
     let plan_root = plan.program_install_location.trim();
@@ -85,7 +90,11 @@ pub fn evaluate_active_conflicts(
             return true;
         }
         if let Some(ref reg_sub) = plan_reg {
-            let p_reg = p.registry_path.trim().replace('/', "\\").to_ascii_lowercase();
+            let p_reg = p
+                .registry_path
+                .trim()
+                .replace('/', "\\")
+                .to_ascii_lowercase();
             if !p_reg.is_empty() && p_reg.ends_with(reg_sub) {
                 return true;
             }
@@ -164,7 +173,12 @@ pub fn audit_tree_manifest(
 
     let exe_set: HashSet<String> = program_executables
         .iter()
-        .map(|e| e.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase())
+        .map(|e| {
+            e.trim()
+                .trim_matches('"')
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+        })
         .filter(|e| !e.is_empty())
         .collect();
 
@@ -490,8 +504,10 @@ pub fn execute_registry_plan_with_hook(
 
     // 2. Re-read & re-check policy + live digest before building backup package.
     let mut backup_entries: Vec<BackupEntry> = Vec::new();
-    let mut precheck_failures: std::collections::HashMap<String, (RegistryItemStatus, &'static str, Option<u32>)> =
-        std::collections::HashMap::new();
+    let mut precheck_failures: std::collections::HashMap<
+        String,
+        (RegistryItemStatus, &'static str, Option<u32>),
+    > = std::collections::HashMap::new();
 
     for entry in &selected {
         if cancel.load(Ordering::Acquire) {
@@ -709,12 +725,8 @@ pub fn execute_registry_plan_with_hook(
                                 && plan.uninstall_absence_proven
                                 && !active_has_conflict,
                         };
-                        let decision = evaluate_registry_policy(
-                            &entry.key,
-                            None,
-                            entry.operation,
-                            &pctx,
-                        );
+                        let decision =
+                            evaluate_registry_policy(&entry.key, None, entry.operation, &pctx);
                         if !decision.selectable || decision.operation != entry.operation {
                             precheck_failures.insert(
                                 entry.item_id.clone(),
@@ -875,10 +887,8 @@ pub fn execute_registry_plan_with_hook(
         let results = selected
             .iter()
             .map(|entry| {
-                let (status, reason, win32_code) = precheck_failures
-                    .get(&entry.item_id)
-                    .copied()
-                    .unwrap_or((
+                let (status, reason, win32_code) =
+                    precheck_failures.get(&entry.item_id).copied().unwrap_or((
                         RegistryItemStatus::Unsupported,
                         "ktm_transactions_unsupported",
                         None,

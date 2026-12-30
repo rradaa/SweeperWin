@@ -44,7 +44,8 @@ fn scoring_and_verdict_boundaries_match_spec() {
     ] {
         let mut r = BTreeSet::new();
         r.insert(risk);
-        let v = policy::compute_verdict(&[Signal::Direct, Signal::PreExisting], &r, true, true, true);
+        let v =
+            policy::compute_verdict(&[Signal::Direct, Signal::PreExisting], &r, true, true, true);
         assert_eq!(v.action, Action::Suppress);
     }
 
@@ -206,10 +207,7 @@ fn associations_chain_guards_cycles_missing_and_shared_handlers() {
         ],
     );
     let mut cmds = HashMap::new();
-    cmds.insert(
-        "Acme.Doc".into(),
-        r#""C:\Apps\Acme\acme.exe" "%1""#.into(),
-    );
+    cmds.insert("Acme.Doc".into(), r#""C:\Apps\Acme\acme.exe" "%1""#.into());
     cmds.insert(
         "Shared.Cmd".into(),
         r#"cmd /c "C:\Apps\Acme\acme.exe""#.into(),
@@ -268,10 +266,26 @@ fn conflicts_distinguishes_complete_empty_inventory_from_unavailable() {
         created: Instant::now(),
         root_inferred: false,
     };
-    assert!(!identity::conflicts_with_coverage(&id, &[], Coverage::Complete));
-    assert!(identity::conflicts_with_coverage(&id, &[], Coverage::Unavailable));
-    assert!(identity::conflicts_with_coverage(&id, &[], Coverage::Partial));
-    assert!(identity::conflicts_with_coverage(&id, &[], Coverage::Cancelled));
+    assert!(!identity::conflicts_with_coverage(
+        &id,
+        &[],
+        Coverage::Complete
+    ));
+    assert!(identity::conflicts_with_coverage(
+        &id,
+        &[],
+        Coverage::Unavailable
+    ));
+    assert!(identity::conflicts_with_coverage(
+        &id,
+        &[],
+        Coverage::Partial
+    ));
+    assert!(identity::conflicts_with_coverage(
+        &id,
+        &[],
+        Coverage::Cancelled
+    ));
 }
 
 #[test]
@@ -279,8 +293,12 @@ fn protected_registry_write_blocks_sensitive_trees() {
     use crate::security::is_protected_registry_write_subkey;
     assert!(is_protected_registry_write_subkey(r"SAM\Domains"));
     assert!(is_protected_registry_write_subkey(r"SECURITY\Policy"));
-    assert!(is_protected_registry_write_subkey(r"SYSTEM\CurrentControlSet"));
-    assert!(is_protected_registry_write_subkey(r"SOFTWARE\Policies\Microsoft"));
+    assert!(is_protected_registry_write_subkey(
+        r"SYSTEM\CurrentControlSet"
+    ));
+    assert!(is_protected_registry_write_subkey(
+        r"SOFTWARE\Policies\Microsoft"
+    ));
     assert!(is_protected_registry_write_subkey(
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData"
     ));
@@ -390,7 +408,7 @@ fn post_uninstall_lnk_and_run_without_baseline_stay_report_only() -> std::io::Re
             reason: "LNK".into(),
             match_detail: String::new(),
             risk_flags: Vec::new(),
-        registry: None,
+            registry: None,
         },
         LeftoverItem {
             decision: Decision::from_source(policy::Source::Command(format!(
@@ -408,13 +426,17 @@ fn post_uninstall_lnk_and_run_without_baseline_stay_report_only() -> std::io::Re
             reason: "Run".into(),
             match_detail: String::new(),
             risk_flags: Vec::new(),
-        registry: None,
+            registry: None,
         },
     ];
 
     policy::apply(&mut items, Some(&id), &Job::default());
     for it in &items {
-        assert!(!it.decision.selectable, "Expected report-only for {}", it.id);
+        assert!(
+            !it.decision.selectable,
+            "Expected report-only for {}",
+            it.id
+        );
         assert!(!it.selected_by_default, "Expected unchecked for {}", it.id);
         assert!(it.score <= 94);
     }
@@ -452,19 +474,35 @@ fn force_uninstall_verification_rejects_unverified_or_changed_targets() {
     };
 
     // Missing identity -> rejected
-    assert!(crate::programs::verify_force_uninstall_target(None, Some(std::slice::from_ref(&prog))).is_none());
+    assert!(crate::programs::verify_force_uninstall_target(
+        None,
+        Some(std::slice::from_ref(&prog))
+    )
+    .is_none());
     // Exact unique match -> accepted
-    assert!(crate::programs::verify_force_uninstall_target(Some(&id), Some(std::slice::from_ref(&prog))).is_some());
+    assert!(crate::programs::verify_force_uninstall_target(
+        Some(&id),
+        Some(std::slice::from_ref(&prog))
+    )
+    .is_some());
     // View mismatch -> rejected
     let mut wrong_view = prog.clone();
     wrong_view.registry_view = "hklm_32".into();
-    assert!(crate::programs::verify_force_uninstall_target(Some(&id), Some(&[wrong_view])).is_none());
+    assert!(
+        crate::programs::verify_force_uninstall_target(Some(&id), Some(&[wrong_view])).is_none()
+    );
     // Changed registration path -> rejected
     let mut changed_path = prog.clone();
-    changed_path.registry_path = r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AcmeKey".into();
-    assert!(crate::programs::verify_force_uninstall_target(Some(&id), Some(&[changed_path])).is_none());
+    changed_path.registry_path =
+        r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AcmeKey".into();
+    assert!(
+        crate::programs::verify_force_uninstall_target(Some(&id), Some(&[changed_path])).is_none()
+    );
     // Duplicate entries -> rejected
-    assert!(crate::programs::verify_force_uninstall_target(Some(&id), Some(&[prog.clone(), prog])).is_none());
+    assert!(
+        crate::programs::verify_force_uninstall_target(Some(&id), Some(&[prog.clone(), prog]))
+            .is_none()
+    );
 }
 
 // REVIEW #3: Same-size + same-mtime content change & new child in directory fail closed.
@@ -474,8 +512,7 @@ fn verified_handle_rejects_content_tamper_and_non_empty_directory() -> std::io::
     let tmp = tempfile::tempdir()?;
     let file = tmp.path().join("sample.lnk");
     std::fs::write(&file, b"AAAA")?;
-    let (info, digest) =
-        crate::windows_system::read_verified_file_digest(&file).expect("digest");
+    let (info, digest) = crate::windows_system::read_verified_file_digest(&file).expect("digest");
     // Modify content while keeping the exact same size (4 bytes).
     std::fs::write(&file, b"BBBB")?;
     let res = crate::windows_system::delete_verified_handle(
@@ -547,7 +584,13 @@ fn path_segment_removal_is_exact_atomic_and_preserves_format() {
     assert!(remove_single_path_segment_raw(&dup, "REG_SZ", r"C:\Apps\Acme", dup_d).is_none());
 }
 
-fn make_test_item(id: &str, category: LeftoverCategory, kind: &str, path: &str, size_bytes: u64) -> LeftoverItem {
+fn make_test_item(
+    id: &str,
+    category: LeftoverCategory,
+    kind: &str,
+    path: &str,
+    size_bytes: u64,
+) -> LeftoverItem {
     let mut decision = Decision::default();
     decision.selectable = true;
     LeftoverItem {
@@ -609,17 +652,17 @@ fn file_capabilities_contract_is_pure_and_camelcase() {
     let val = serde_json::to_value(&caps).expect("serialize caps");
     assert!(val.get("supportedModes").is_some());
     assert_eq!(
-        val.get("recycleBinUnavailableReason").and_then(|v| v.as_str()),
+        val.get("recycleBinUnavailableReason")
+            .and_then(|v| v.as_str()),
         Some("object_lock_unavailable")
     );
 }
 
 #[test]
 fn verification_item_serde_handles_legacy_and_already_missing() {
-    let legacy: LeftoverVerificationItem = serde_json::from_str(
-        r#"{"path":"C:\\Temp\\a.tmp","status":"removed","detail":"ok"}"#,
-    )
-    .expect("legacy deserialize");
+    let legacy: LeftoverVerificationItem =
+        serde_json::from_str(r#"{"path":"C:\\Temp\\a.tmp","status":"removed","detail":"ok"}"#)
+            .expect("legacy deserialize");
     assert_eq!(legacy.item_id, "");
     assert_eq!(legacy.status, LeftoverVerificationStatus::Removed);
 
@@ -716,8 +759,18 @@ fn reconcile_registry_results_matches_by_item_id_and_rejects_unproven() {
     let (removed, ver, failed, _) = reconcile_registry_execution_results(
         &reg_items,
         vec![
-            make_reg_result("id-B", registry::RegistryItemStatus::AlreadyMissing, true, "already_missing"),
-            make_reg_result("id-A", registry::RegistryItemStatus::Removed, true, "removed"),
+            make_reg_result(
+                "id-B",
+                registry::RegistryItemStatus::AlreadyMissing,
+                true,
+                "already_missing",
+            ),
+            make_reg_result(
+                "id-A",
+                registry::RegistryItemStatus::Removed,
+                true,
+                "removed",
+            ),
         ],
     );
     assert_eq!(removed, 1);
@@ -732,33 +785,76 @@ fn reconcile_registry_results_matches_by_item_id_and_rejects_unproven() {
     let (removed, ver, failed, _) = reconcile_registry_execution_results(
         &reg_items,
         vec![
-            make_reg_result("id-A", registry::RegistryItemStatus::Removed, true, "removed"),
-            make_reg_result("id-A", registry::RegistryItemStatus::Removed, true, "removed"),
+            make_reg_result(
+                "id-A",
+                registry::RegistryItemStatus::Removed,
+                true,
+                "removed",
+            ),
+            make_reg_result(
+                "id-A",
+                registry::RegistryItemStatus::Removed,
+                true,
+                "removed",
+            ),
         ],
     );
     assert_eq!(removed, 0);
     assert_eq!(failed.len(), 2);
-    assert!(ver.iter().all(|v| v.status == LeftoverVerificationStatus::Kept && v.detail == "Sonuç doğrulanamadı"));
+    assert!(
+        ver.iter()
+            .all(|v| v.status == LeftoverVerificationStatus::Kept
+                && v.detail == "Sonuç doğrulanamadı")
+    );
 
     // Foreign ID X + unverified Removed -> foreign flagged in failed_items, unproven kept.
     let (removed, ver, failed, _) = reconcile_registry_execution_results(
         &reg_items,
         vec![
-            make_reg_result("id-A", registry::RegistryItemStatus::Removed, false, "unverified"),
-            make_reg_result("id-B", registry::RegistryItemStatus::AlreadyMissing, false, "unverified"),
-            make_reg_result("id-X", registry::RegistryItemStatus::Removed, true, "foreign"),
+            make_reg_result(
+                "id-A",
+                registry::RegistryItemStatus::Removed,
+                false,
+                "unverified",
+            ),
+            make_reg_result(
+                "id-B",
+                registry::RegistryItemStatus::AlreadyMissing,
+                false,
+                "unverified",
+            ),
+            make_reg_result(
+                "id-X",
+                registry::RegistryItemStatus::Removed,
+                true,
+                "foreign",
+            ),
         ],
     );
     assert_eq!(removed, 0);
     assert_eq!(failed.len(), 3);
-    assert!(ver.iter().all(|v| v.status == LeftoverVerificationStatus::Kept && v.detail == "Sonuç doğrulanamadı"));
+    assert!(
+        ver.iter()
+            .all(|v| v.status == LeftoverVerificationStatus::Kept
+                && v.detail == "Sonuç doğrulanamadı")
+    );
 
     // AccessDenied & Cancelled produce Kept with explicit details and failed_items.
     let (removed, ver, failed, _) = reconcile_registry_execution_results(
         &reg_items,
         vec![
-            make_reg_result("id-A", registry::RegistryItemStatus::AccessDenied, false, "access_denied"),
-            make_reg_result("id-B", registry::RegistryItemStatus::Cancelled, false, "cancelled"),
+            make_reg_result(
+                "id-A",
+                registry::RegistryItemStatus::AccessDenied,
+                false,
+                "access_denied",
+            ),
+            make_reg_result(
+                "id-B",
+                registry::RegistryItemStatus::Cancelled,
+                false,
+                "cancelled",
+            ),
         ],
     );
     assert_eq!(removed, 0);
@@ -935,13 +1031,22 @@ async fn excluded_reason_is_preserved_for_unsupported_and_permanent_modes() {
     assert!(report.registry_results.is_empty());
     assert_eq!(report.verification.len(), 3);
     assert_eq!(report.verification[0].item_id, "f-ex");
-    assert_eq!(report.verification[0].status, LeftoverVerificationStatus::Kept);
+    assert_eq!(
+        report.verification[0].status,
+        LeftoverVerificationStatus::Kept
+    );
     assert!(report.verification[0].detail.contains("Hariç"));
     assert_eq!(report.verification[1].item_id, "f-norm");
-    assert_eq!(report.verification[1].status, LeftoverVerificationStatus::Kept);
+    assert_eq!(
+        report.verification[1].status,
+        LeftoverVerificationStatus::Kept
+    );
     assert!(report.verification[1].detail.contains("desteklenmiyor"));
     assert_eq!(report.verification[2].item_id, "r-1");
-    assert_eq!(report.verification[2].status, LeftoverVerificationStatus::Kept);
+    assert_eq!(
+        report.verification[2].status,
+        LeftoverVerificationStatus::Kept
+    );
     assert!(excluded_file.exists());
     assert!(normal_file.exists());
 
@@ -967,7 +1072,10 @@ async fn excluded_reason_is_preserved_for_unsupported_and_permanent_modes() {
         assert_eq!(perm_report.bytes_freed, 0);
         assert_eq!(perm_report.verification.len(), 1);
         assert_eq!(perm_report.verification[0].item_id, "f-ex");
-        assert_eq!(perm_report.verification[0].status, LeftoverVerificationStatus::Kept);
+        assert_eq!(
+            perm_report.verification[0].status,
+            LeftoverVerificationStatus::Kept
+        );
         assert!(perm_report.verification[0].detail.contains("Hariç"));
         assert!(excluded_file.exists());
     }

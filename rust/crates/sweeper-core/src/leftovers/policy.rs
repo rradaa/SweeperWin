@@ -79,7 +79,12 @@ fn inspect_tree(
             if info.links != 1 {
                 return None;
             }
-            visit(&p, false, (info.volume, info.index, info.links), Some(content_hash));
+            visit(
+                &p,
+                false,
+                (info.volume, info.index, info.links),
+                Some(content_hash),
+            );
             digest.update(format!("F|{:?}|{}|{}", p, info.volume, info.index));
             digest.update(content_hash);
         } else {
@@ -178,7 +183,11 @@ pub(crate) fn compute_verdict(
     let has_rule2_risk = risks.iter().any(|r| {
         matches!(
             r,
-            Risk::Inferred | Risk::Incomplete | Risk::Changed | Risk::Unsupported | Risk::Unverified
+            Risk::Inferred
+                | Risk::Incomplete
+                | Risk::Changed
+                | Risk::Unsupported
+                | Risk::Unverified
         )
     });
     if !has_direct || has_rule2_risk || (in_allowlist && !has_proof) {
@@ -234,9 +243,13 @@ pub(super) fn remove_permanent(
         .as_ref()
         .ok_or(PermanentRemoveError::MissingProof)?;
     let mut entries = Vec::new();
-    let digest = inspect_tree(Path::new(&item.path), job, |path, is_dir, id, content_hash| {
-        entries.push((path.to_path_buf(), is_dir, id, content_hash));
-    });
+    let digest = inspect_tree(
+        Path::new(&item.path),
+        job,
+        |path, is_dir, id, content_hash| {
+            entries.push((path.to_path_buf(), is_dir, id, content_hash));
+        },
+    );
     if digest != Some(proof.stamp) {
         return Err(PermanentRemoveError::StampMismatch);
     }
@@ -545,11 +558,7 @@ pub(crate) fn dir_baseline_digest(path: &Path, id: FileId) -> [u8; 32] {
 /// REVIEW #1: Verifies that `item` matches an authentic pre-uninstall `Baseline` in
 /// `id.snapshot.before` (same V2 operation, object identity, and content/value digest).
 /// Objects created after uninstall (e.g. a newly dropped `.lnk` or `Run` value) return `false`.
-pub(super) fn matches_preexisting_baseline(
-    item: &LeftoverItem,
-    id: &Identity,
-    job: &Job,
-) -> bool {
+pub(super) fn matches_preexisting_baseline(item: &LeftoverItem, id: &Identity, job: &Job) -> bool {
     if id.snapshot.version != 2 || id.snapshot.operation.is_empty() {
         return false;
     }
@@ -655,7 +664,9 @@ pub(super) fn matches_preexisting_baseline(
                 return false;
             };
             id.snapshot.before.iter().any(|b| match &b.target {
-                Target::Task(name) => name.eq_ignore_ascii_case(&item.path) && b.digest == cur_digest,
+                Target::Task(name) => {
+                    name.eq_ignore_ascii_case(&item.path) && b.digest == cur_digest
+                }
                 _ => false,
             })
         }
@@ -692,9 +703,8 @@ pub(super) fn apply(items: &mut [LeftoverItem], identity: Option<&Identity>, job
     for item in items {
         item.selected_by_default = false;
         let in_allowlist = identity.is_some_and(|id| !job.cancelled() && allowed(item, id));
-        let pre_existing = identity.is_some_and(|id| {
-            in_allowlist && matches_preexisting_baseline(item, id, job)
-        });
+        let pre_existing =
+            identity.is_some_and(|id| in_allowlist && matches_preexisting_baseline(item, id, job));
         let providers_ok = identity.is_some_and(|id| mandatory_providers_complete(item, id, job));
 
         let proof = if in_allowlist && pre_existing && providers_ok {
@@ -770,7 +780,8 @@ pub(super) fn apply(items: &mut [LeftoverItem], identity: Option<&Identity>, job
             is_default_eligible,
         );
 
-        let selectable = matches!(verdict.action, Action::Manual | Action::Default) && proof.is_some();
+        let selectable =
+            matches!(verdict.action, Action::Manual | Action::Default) && proof.is_some();
         item.decision.selectable = selectable;
         item.decision.proof = if selectable { proof } else { None };
         item.score = if selectable {
@@ -903,7 +914,7 @@ mod tests {
             reason: "fixture".into(),
             match_detail: String::new(),
             risk_flags: Vec::new(),
-        registry: None,
+            registry: None,
         }
     }
     fn active() -> Vec<InstalledProgram> {
@@ -934,9 +945,15 @@ mod tests {
         id.program.name = "SweeperFixtureStudio".into();
         id.program.id = random_id("studio");
         if let Some((vol, idx, _)) = crate::windows_system::file_identity(&dir) {
-            let fid = FileId { volume: vol, index: idx };
+            let fid = FileId {
+                volume: vol,
+                index: idx,
+            };
             id.snapshot.before.push(Baseline {
-                target: Target::Fs { path: dir.clone(), id: fid },
+                target: Target::Fs {
+                    path: dir.clone(),
+                    id: fid,
+                },
                 binary: None,
                 digest: dir_baseline_digest(&dir, fid),
             });
@@ -1139,7 +1156,10 @@ mod tests {
             id.snapshot.before.push(Baseline {
                 target: Target::Fs {
                     path: link.clone(),
-                    id: FileId { volume: info.volume, index: info.index },
+                    id: FileId {
+                        volume: info.volume,
+                        index: info.index,
+                    },
                 },
                 binary: Some(root.join("worker.exe")),
                 digest,
@@ -1199,12 +1219,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn short_and_long_paths_share_verified_lifecycle_and_protections() -> std::io::Result<()> {
+    async fn short_and_long_paths_share_verified_lifecycle_and_protections() -> std::io::Result<()>
+    {
         let tmp = tempfile::tempdir()?;
         let long_parent = tmp.path().join("SweeperLongRunnerParent");
         fs::create_dir(&long_parent)?;
         let Some(short_parent) = make_short_path(&long_parent) else {
-            return Err(std::io::Error::other("GetShortPathNameW returned no short path for parent"));
+            return Err(std::io::Error::other(
+                "GetShortPathNameW returned no short path for parent",
+            ));
         };
         let long_dir = long_parent.join("SweeperLongFixtureStudio");
         let short_dir = short_parent.join("SweeperLongFixtureStudio");
@@ -1214,8 +1237,9 @@ mod tests {
         let sibling = long_parent.join("keep_sibling.txt");
         fs::write(&sibling, "keep")?;
 
-        let verified_info =
-            crate::windows_system::verify_same_verified_windows_target(&short_dir, &long_dir, true)?;
+        let verified_info = crate::windows_system::verify_same_verified_windows_target(
+            &short_dir, &long_dir, true,
+        )?;
         assert!(verified_info.is_dir);
 
         // Scan and permanently delete the verified empty dir via its 8.3 short path.
@@ -1223,9 +1247,15 @@ mod tests {
         id.program.name = "SweeperLongFixtureStudio".into();
         id.program.id = random_id("shortstudio");
         if let Some((vol, idx, _)) = crate::windows_system::file_identity(&long_dir) {
-            let fid = FileId { volume: vol, index: idx };
+            let fid = FileId {
+                volume: vol,
+                index: idx,
+            };
             id.snapshot.before.push(Baseline {
-                target: Target::Fs { path: short_dir.clone(), id: fid },
+                target: Target::Fs {
+                    path: short_dir.clone(),
+                    id: fid,
+                },
                 binary: None,
                 digest: dir_baseline_digest(&short_dir, fid),
             });
@@ -1264,7 +1294,10 @@ mod tests {
         let excl_res =
             clean_verified_with_excluded(clean_excl, Job::default(), Some(excluded_long)).await;
         assert_eq!(excl_res.deleted_count, 0);
-        assert_eq!(excl_res.verification[0].status, LeftoverVerificationStatus::Kept);
+        assert_eq!(
+            excl_res.verification[0].status,
+            LeftoverVerificationStatus::Kept
+        );
         assert!(excl_res.verification[0].detail.contains("Hariç"));
         assert!(long_dir.exists() && sibling.exists());
 
@@ -1316,7 +1349,9 @@ mod tests {
         let lnk_bytes = build_plain_lnk_bytes(&missing_exe.to_string_lossy());
         fs::write(&lnk_long, &lnk_bytes)?;
         let Some(lnk_short) = make_short_path(&lnk_long) else {
-            return Err(std::io::Error::other("GetShortPathNameW returned no short path for .lnk"));
+            return Err(std::io::Error::other(
+                "GetShortPathNameW returned no short path for .lnk",
+            ));
         };
         let mut fid_owner = owner(&missing_root, "desktop");
         fid_owner.program.name = "SweeperShortcutOwner".into();
@@ -1409,22 +1444,23 @@ mod tests {
         fs::write(&keep_file, "important")?;
         let junction = tmp.path().join("JunctionAlias");
 
-        let status = std::process::Command::new(crate::windows_system::resolve_system32_binary("cmd.exe"))
-            .args([
-                "/C",
-                "mklink",
-                "/J",
-                &junction.to_string_lossy(),
-                &real_dir.to_string_lossy(),
-            ])
-            .status()?;
+        let status =
+            std::process::Command::new(crate::windows_system::resolve_system32_binary("cmd.exe"))
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &junction.to_string_lossy(),
+                    &real_dir.to_string_lossy(),
+                ])
+                .status()?;
         assert!(status.success(), "mklink /J failed");
 
         assert!(crate::windows_system::resolve_long_path_no_follow(&junction).is_err());
-        assert!(
-            crate::windows_system::verify_same_verified_windows_target(&junction, &real_dir, true)
-                .is_err()
-        );
+        assert!(crate::windows_system::verify_same_verified_windows_target(
+            &junction, &real_dir, true
+        )
+        .is_err());
         if let Some((vol, idx, _)) = crate::windows_system::file_identity(&real_dir) {
             assert!(
                 crate::windows_system::delete_verified_handle(&junction, vol, idx, true, None)

@@ -42,7 +42,9 @@ pub enum Hive {
     Hku,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessView {
     #[default]
@@ -59,7 +61,9 @@ pub enum View {
     X64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct FileId {
     pub volume: u64,
@@ -101,10 +105,10 @@ impl RegKeyId {
             (Hive::Hklm, None, tail)
         } else {
             let tail = trimmed
-            .strip_prefix("HKU:\\")
-            .or_else(|| trimmed.strip_prefix("hku:\\"))
-            .or_else(|| trimmed.strip_prefix("HKU\\"))
-            .or_else(|| trimmed.strip_prefix("hku\\"))?;
+                .strip_prefix("HKU:\\")
+                .or_else(|| trimmed.strip_prefix("hku:\\"))
+                .or_else(|| trimmed.strip_prefix("HKU\\"))
+                .or_else(|| trimmed.strip_prefix("hku\\"))?;
             let (s, rem) = tail.split_once('\\')?;
             if s.is_empty() {
                 return None;
@@ -120,7 +124,10 @@ impl RegKeyId {
             let start = norm.len().saturating_sub(after.len());
             let tail = norm.get(start..)?;
             let subkey = format!(r"SOFTWARE\{tail}");
-            let subkey_utf16 = subkey.split('\\').map(|s| s.encode_utf16().collect()).collect();
+            let subkey_utf16 = subkey
+                .split('\\')
+                .map(|s| s.encode_utf16().collect())
+                .collect();
             return Some(Self {
                 hive,
                 sid,
@@ -134,7 +141,10 @@ impl RegKeyId {
             let start = norm.len().saturating_sub(after.len());
             let tail = norm.get(start..)?;
             let subkey = format!(r"SOFTWARE\Classes\{tail}");
-            let subkey_utf16 = subkey.split('\\').map(|s| s.encode_utf16().collect()).collect();
+            let subkey_utf16 = subkey
+                .split('\\')
+                .map(|s| s.encode_utf16().collect())
+                .collect();
             return Some(Self {
                 hive,
                 sid,
@@ -149,7 +159,10 @@ impl RegKeyId {
         } else {
             (View::X64, AccessView::X64)
         };
-        let subkey_utf16 = norm.split('\\').map(|s| s.encode_utf16().collect()).collect();
+        let subkey_utf16 = norm
+            .split('\\')
+            .map(|s| s.encode_utf16().collect())
+            .collect();
         Some(Self {
             hive,
             sid,
@@ -167,7 +180,11 @@ impl RegKeyId {
             View::X64 => AccessView::X64,
             View::Shared => AccessView::Native,
         };
-        let subkey_utf16 = subkey.split('\\').filter(|s| !s.is_empty()).map(|s| s.encode_utf16().collect()).collect();
+        let subkey_utf16 = subkey
+            .split('\\')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.encode_utf16().collect())
+            .collect();
         Self {
             hive,
             sid: None,
@@ -188,7 +205,9 @@ impl RegKeyId {
             },
         };
         let sub = match (self.hive, self.view) {
-            (Hive::Hklm, View::X86) if self.subkey.to_ascii_lowercase().starts_with("software\\") => {
+            (Hive::Hklm, View::X86)
+                if self.subkey.to_ascii_lowercase().starts_with("software\\") =>
+            {
                 let tail = self.subkey.get(9..).unwrap_or(&self.subkey);
                 format!(r"SOFTWARE\WOW6432Node\{tail}")
             }
@@ -725,11 +744,15 @@ pub(crate) fn reconcile_registry_execution_results(
         let (status, detail) = match (res.status, res.verified) {
             (registry::RegistryItemStatus::Removed, true) => {
                 verified_removed = verified_removed.saturating_add(1);
-                (LeftoverVerificationStatus::Removed, "Doğrulandı".to_string())
+                (
+                    LeftoverVerificationStatus::Removed,
+                    "Doğrulandı".to_string(),
+                )
             }
-            (registry::RegistryItemStatus::AlreadyMissing, true) => {
-                (LeftoverVerificationStatus::AlreadyMissing, "Zaten yok".to_string())
-            }
+            (registry::RegistryItemStatus::AlreadyMissing, true) => (
+                LeftoverVerificationStatus::AlreadyMissing,
+                "Zaten yok".to_string(),
+            ),
             (
                 registry::RegistryItemStatus::Removed
                 | registry::RegistryItemStatus::AlreadyMissing,
@@ -1010,7 +1033,12 @@ pub fn extract_extension_id(program_id: &str, install_location: &str) -> Option<
     let loc = install_location.trim().trim_end_matches(['\\', '/']);
     if !loc.is_empty() {
         let p = Path::new(loc);
-        let stem = if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("xpi")).unwrap_or(false) {
+        let stem = if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("xpi"))
+            .unwrap_or(false)
+        {
             p.file_stem()
         } else {
             p.file_name()
@@ -1054,7 +1082,11 @@ pub fn scan_special_kind_leftovers(req: &LeftoverScanRequest) -> Vec<LeftoverIte
             decision: Decision::from_source(policy::Source::Profile),
             id: random_id("lo_sp"),
             category: LeftoverCategory::FileSystem,
-            kind: if is_dir { "directory".into() } else { "file".into() },
+            kind: if is_dir {
+                "directory".into()
+            } else {
+                "file".into()
+            },
             path: path.to_string_lossy().into_owned(),
             size_bytes: sz,
             confidence,
@@ -1063,7 +1095,7 @@ pub fn scan_special_kind_leftovers(req: &LeftoverScanRequest) -> Vec<LeftoverIte
             reason: reason.to_string(),
             match_detail: "Doğrudan paket/eklenti kimliği".into(),
             risk_flags: vec!["Kullanıcı verisi • yalnızca elle seçim".into()],
-        registry: None,
+            registry: None,
         });
     };
 
@@ -1117,7 +1149,11 @@ pub fn scan_special_kind_leftovers(req: &LeftoverScanRequest) -> Vec<LeftoverIte
                         "Sync Extension Settings",
                         "Managed Extension Settings",
                     ] {
-                        push_path(&prof.join(sub).join(&ext_id), "install_location", "Tarayıcı eklenti verileri");
+                        push_path(
+                            &prof.join(sub).join(&ext_id),
+                            "install_location",
+                            "Tarayıcı eklenti verileri",
+                        );
                     }
                     let idb = prof
                         .join("IndexedDB")
@@ -1173,7 +1209,10 @@ fn strip_version_and_qualifiers(raw: &str) -> String {
                 && trimmed_v
                     .chars()
                     .all(|c| c.is_ascii_digit() || c == '.' || c == '-' || c == '_');
-            let is_noise = matches!(p_low.as_str(), "setup" | "installer" | "edition" | "inc." | "llc");
+            let is_noise = matches!(
+                p_low.as_str(),
+                "setup" | "installer" | "edition" | "inc." | "llc"
+            );
             if is_ver || is_noise {
                 break;
             }
@@ -1245,9 +1284,7 @@ pub fn extract_program_tokens(
     }
 
     let loc_trimmed = install_location.trim().trim_end_matches(['\\', '/']);
-    if !loc_trimmed.is_empty()
-        && !is_protected_launcher_path(Path::new(loc_trimmed), name, "")
-    {
+    if !loc_trimmed.is_empty() && !is_protected_launcher_path(Path::new(loc_trimmed), name, "") {
         if let Some(base) = Path::new(loc_trimmed).file_name() {
             let base_str = base.to_string_lossy();
             push(&base_str);
@@ -1315,7 +1352,10 @@ pub fn normalize_publisher_name(raw: &str) -> String {
 /// Checks whether a registry command/value string references `install_loc_norm`
 /// on a proper path boundary (prevents `Acme App` from matching `Acme App Pro`).
 pub fn value_references_install_dir(raw_val: &str, install_loc_norm: &str) -> bool {
-    let target = install_loc_norm.trim().trim_end_matches('\\').to_ascii_lowercase();
+    let target = install_loc_norm
+        .trim()
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
     if target.len() <= 6 {
         return false;
     }
@@ -1358,9 +1398,13 @@ fn owned_path(value: &str, install: &str) -> bool {
     let expanded = expand_windows_env_vars(value.trim().trim_matches('"'));
     let path = Path::new(&expanded);
     let root = Path::new(install);
-    if !path.is_absolute() || !root.is_absolute() || install.len() < 7
+    if !path.is_absolute()
+        || !root.is_absolute()
+        || install.len() < 7
         || expanded.contains([';', '"', '\0'])
-        || path.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
     {
         return false;
     }
@@ -1376,10 +1420,16 @@ fn owned_command(command: &str, install: &str) -> bool {
 
 // Windows Error Reporting uses arbitrary folder names. Only offer the report
 // file whose own AppPath identifies the application, never its parent.
-fn scan_error_reports(root: &Path, install: &str, binaries: &mut HashSet<String>) -> Vec<LeftoverItem> {
+fn scan_error_reports(
+    root: &Path,
+    install: &str,
+    binaries: &mut HashSet<String>,
+) -> Vec<LeftoverItem> {
     use std::io::Read;
-    if install.is_empty() || !root.is_absolute()
-        || crate::windows_system::has_reparse_ancestor_or_file(root) {
+    if install.is_empty()
+        || !root.is_absolute()
+        || crate::windows_system::has_reparse_ancestor_or_file(root)
+    {
         return Vec::new();
     }
     let Ok(dirs) = std::fs::read_dir(root) else {
@@ -1431,13 +1481,17 @@ fn scan_error_reports(root: &Path, install: &str, binaries: &mut HashSet<String>
                 reason: "Windows hata raporu".into(),
                 match_detail: format!("AppPath = {exe}"),
                 risk_flags: Vec::new(),
-            registry: None,
+                registry: None,
             })
-        }).collect()
+        })
+        .collect()
 }
 
 /// Collects publishers that must never be matched as standalone top-level folders/keys.
-pub fn build_protected_publishers(other_programs: &[InstalledProgram], target_name: &str) -> Vec<String> {
+pub fn build_protected_publishers(
+    other_programs: &[InstalledProgram],
+    target_name: &str,
+) -> Vec<String> {
     let mut set: HashSet<String> = BUILTIN_PROTECTED_PUBLISHERS
         .iter()
         .map(|s| (*s).to_string())
@@ -1470,7 +1524,20 @@ pub fn is_short_or_common_runtime_token(tok: &str) -> bool {
     }
     matches!(
         low.as_str(),
-        "python" | "java" | "node" | "nodejs" | "git" | "arc" | "box" | "obs" | "go" | "rust" | "ruby" | "php" | "perl" | "code"
+        "python"
+            | "java"
+            | "node"
+            | "nodejs"
+            | "git"
+            | "arc"
+            | "box"
+            | "obs"
+            | "go"
+            | "rust"
+            | "ruby"
+            | "php"
+            | "perl"
+            | "code"
     )
 }
 
@@ -1523,7 +1590,12 @@ fn other_program_matches_runtime_family(
         let pn = p.name.to_lowercase();
         match family {
             "python" => pn.contains("python"),
-            "java" => pn.contains("java") || pn.contains("jdk") || pn.contains("jre") || pn.contains("openjdk"),
+            "java" => {
+                pn.contains("java")
+                    || pn.contains("jdk")
+                    || pn.contains("jre")
+                    || pn.contains("openjdk")
+            }
             "node" => pn.contains("node.js") || pn.contains("nodejs"),
             "rust" => pn.contains("rust") || pn.contains("rustup"),
             _ => false,
@@ -1554,12 +1626,21 @@ pub fn classify_registry_software_tag(tok: &str, exact: bool) -> &'static str {
 }
 
 /// Scores a candidate leftover and assigns its confidence tier.
-pub fn score_candidate(kind_tag: &str, _level: LeftoverScanLevel) -> (u8, LeftoverConfidence, bool) {
+pub fn score_candidate(
+    kind_tag: &str,
+    _level: LeftoverScanLevel,
+) -> (u8, LeftoverConfidence, bool) {
     let score = match kind_tag {
         "install_location" | "trace" | "broken_shortcut" | "clsid_install_path" => 96,
         "exact_appdata" | "uninstall_key" => 90,
-        "token_match" | "scheduled_task" | "temp_cache" | "app_paths" | "run_key"
-        | "classes_app" | "service_install_path" | "compat_store" => 72,
+        "token_match"
+        | "scheduled_task"
+        | "temp_cache"
+        | "app_paths"
+        | "run_key"
+        | "classes_app"
+        | "service_install_path"
+        | "compat_store" => 72,
         "mui_cache" => 52,
         _ => 50,
     };
@@ -1598,7 +1679,11 @@ fn read_c_string_ansi(data: &[u8], off: usize) -> Option<String> {
     let slice = data.get(off..)?;
     let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
     let s = String::from_utf8_lossy(&slice[..end]).trim().to_string();
-    if s.is_empty() { None } else { Some(s) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 fn read_c_string_utf16le(data: &[u8], off: usize) -> Option<String> {
@@ -1612,7 +1697,11 @@ fn read_c_string_utf16le(data: &[u8], off: usize) -> Option<String> {
         u16s.push(code);
     }
     let s = String::from_utf16_lossy(&u16s).trim().to_string();
-    if s.is_empty() { None } else { Some(s) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 fn join_lnk_base_and_suffix(base: Option<String>, suffix: Option<String>) -> Option<String> {
@@ -1670,8 +1759,16 @@ pub fn parse_lnk_target_bytes(data: &[u8]) -> Option<String> {
                 let unicode_path = if info_hdr_size >= 0x24 {
                     let base_off = read_u32_le(info, 0x1C).unwrap_or(0) as usize;
                     let suf_off = read_u32_le(info, 0x20).unwrap_or(0) as usize;
-                    let base = if base_off > 0 { read_c_string_utf16le(info, base_off) } else { None };
-                    let suf = if suf_off > 0 { read_c_string_utf16le(info, suf_off) } else { None };
+                    let base = if base_off > 0 {
+                        read_c_string_utf16le(info, base_off)
+                    } else {
+                        None
+                    };
+                    let suf = if suf_off > 0 {
+                        read_c_string_utf16le(info, suf_off)
+                    } else {
+                        None
+                    };
                     join_lnk_base_and_suffix(base, suf)
                 } else {
                     None
@@ -1681,8 +1778,16 @@ pub fn parse_lnk_target_bytes(data: &[u8]) -> Option<String> {
                 }
                 let base_off = read_u32_le(info, 0x10).unwrap_or(0) as usize;
                 let suf_off = read_u32_le(info, 0x18).unwrap_or(0) as usize;
-                let base = if base_off > 0 { read_c_string_ansi(info, base_off) } else { None };
-                let suf = if suf_off > 0 { read_c_string_ansi(info, suf_off) } else { None };
+                let base = if base_off > 0 {
+                    read_c_string_ansi(info, base_off)
+                } else {
+                    None
+                };
+                let suf = if suf_off > 0 {
+                    read_c_string_ansi(info, suf_off)
+                } else {
+                    None
+                };
                 if let Some(p) = join_lnk_base_and_suffix(base, suf) {
                     return Some(p);
                 }
@@ -1695,10 +1800,19 @@ pub fn parse_lnk_target_bytes(data: &[u8]) -> Option<String> {
 
     // Skip StringData entries to inspect ExtraData blocks for EXP_SZ_LINK fallback.
     let char_size = if (flags & IS_UNICODE) != 0 { 2 } else { 1 };
-    for flag in [HAS_NAME, HAS_RELATIVE_PATH, HAS_WORKING_DIR, HAS_ARGUMENTS, HAS_ICON_LOCATION] {
+    for flag in [
+        HAS_NAME,
+        HAS_RELATIVE_PATH,
+        HAS_WORKING_DIR,
+        HAS_ARGUMENTS,
+        HAS_ICON_LOCATION,
+    ] {
         if (flags & flag) != 0 {
             let count = read_u16_le(data, pos)?;
-            pos = match pos.checked_add(2).and_then(|p| p.checked_add(count as usize * char_size)) {
+            pos = match pos
+                .checked_add(2)
+                .and_then(|p| p.checked_add(count as usize * char_size))
+            {
                 Some(next) if next <= data.len() => next,
                 _ => return None,
             };
@@ -1769,13 +1883,18 @@ pub fn is_plain_local_lnk_bytes(data: &[u8]) -> bool {
         let Some(id_list_len) = read_u16_le(data, pos) else {
             return false;
         };
-        let Some(next) = pos.checked_add(2).and_then(|p| p.checked_add(id_list_len as usize)) else {
+        let Some(next) = pos
+            .checked_add(2)
+            .and_then(|p| p.checked_add(id_list_len as usize))
+        else {
             return false;
         };
         pos = next;
     }
     if (flags & HAS_LINK_INFO) != 0 {
-        let (Some(info_size), Some(info_flags)) = (read_u32_le(data, pos), read_u32_le(data, pos + 8)) else {
+        let (Some(info_size), Some(info_flags)) =
+            (read_u32_le(data, pos), read_u32_le(data, pos + 8))
+        else {
             return false;
         };
         // Reject network-backed shortcuts (CommonNetworkRelativeLink)
@@ -1785,12 +1904,20 @@ pub fn is_plain_local_lnk_bytes(data: &[u8]) -> bool {
         pos = pos.saturating_add(info_size as usize).min(data.len());
     }
     let char_size = if (flags & IS_UNICODE) != 0 { 2 } else { 1 };
-    for flag in [HAS_NAME, HAS_RELATIVE_PATH, HAS_WORKING_DIR, HAS_ICON_LOCATION] {
+    for flag in [
+        HAS_NAME,
+        HAS_RELATIVE_PATH,
+        HAS_WORKING_DIR,
+        HAS_ICON_LOCATION,
+    ] {
         if (flags & flag) != 0 {
             let Some(count) = read_u16_le(data, pos) else {
                 return false;
             };
-            let Some(next) = pos.checked_add(2).and_then(|p| p.checked_add(count as usize * char_size)) else {
+            let Some(next) = pos
+                .checked_add(2)
+                .and_then(|p| p.checked_add(count as usize * char_size))
+            else {
                 return false;
             };
             if next > data.len() {
@@ -1975,7 +2102,9 @@ fn scan_broken_shortcuts_parallel(
             if !has_loc || !owned_path(&target, install_loc_norm) {
                 return None;
             }
-            if !matches!(Path::new(&target).try_exists(), Ok(false)) { return None; }
+            if !matches!(Path::new(&target).try_exists(), Ok(false)) {
+                return None;
+            }
             let (score, confidence, sel) = score_candidate("broken_shortcut", level);
             Some(LeftoverItem {
                 decision: Default::default(),
@@ -1990,7 +2119,7 @@ fn scan_broken_shortcuts_parallel(
                 reason: "Kırık kısayol (.lnk)".into(),
                 match_detail: format!("Hedef: {target}"),
                 risk_flags: Vec::new(),
-            registry: None,
+                registry: None,
             })
         })
         .collect();
@@ -2010,7 +2139,10 @@ fn scan_broken_shortcuts_parallel(
                     return None;
                 }
                 let txt = std::fs::read_to_string(uf).ok()?;
-                if !txt.lines().any(|line| line.trim().eq_ignore_ascii_case(&format!("URL={needle}"))) {
+                if !txt
+                    .lines()
+                    .any(|line| line.trim().eq_ignore_ascii_case(&format!("URL={needle}")))
+                {
                     return None;
                 }
                 let (score, confidence, sel) = score_candidate("broken_shortcut", level);
@@ -2027,7 +2159,7 @@ fn scan_broken_shortcuts_parallel(
                     reason: "Kırık Steam kısayolu (.url)".into(),
                     match_detail: format!("Hedef: steam://rungameid/{app_id}"),
                     risk_flags: Vec::new(),
-                registry: None,
+                    registry: None,
                 })
             })
             .collect();
@@ -2053,7 +2185,9 @@ fn dir_size_bounded(path: &Path, max_entries: usize) -> u64 {
             let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            if meta.file_type().is_symlink() || crate::windows_system::is_path_reparse_or_offline(&entry.path()) {
+            if meta.file_type().is_symlink()
+                || crate::windows_system::is_path_reparse_or_offline(&entry.path())
+            {
                 continue;
             }
             if meta.is_file() {
@@ -2081,7 +2215,10 @@ pub fn build_protected_install_paths(
         if !target_id_low.is_empty() && prog.id.trim().eq_ignore_ascii_case(&target_id_low) {
             continue;
         }
-        if target_id_low.is_empty() && !target_name_low.is_empty() && prog.name.trim().eq_ignore_ascii_case(&target_name_low) {
+        if target_id_low.is_empty()
+            && !target_name_low.is_empty()
+            && prog.name.trim().eq_ignore_ascii_case(&target_name_low)
+        {
             continue;
         }
         let raw_loc = prog.install_location.trim();
@@ -2147,10 +2284,18 @@ pub fn match_token_detail(entry_name: &str, tokens: &[String]) -> Option<(String
         if t.len() >= 4 {
             if let Some(idx) = low.find(&t) {
                 let before_ok = idx == 0
-                    || !low[..idx].chars().next_back().map(|c| c.is_alphanumeric()).unwrap_or(false);
+                    || !low[..idx]
+                        .chars()
+                        .next_back()
+                        .map(|c| c.is_alphanumeric())
+                        .unwrap_or(false);
                 let after_idx = idx + t.len();
                 let after_ok = after_idx == low.len()
-                    || !low[after_idx..].chars().next().map(|c| c.is_alphanumeric()).unwrap_or(false);
+                    || !low[after_idx..]
+                        .chars()
+                        .next()
+                        .map(|c| c.is_alphanumeric())
+                        .unwrap_or(false);
                 if before_ok && after_ok {
                     return Some((tok.clone(), false));
                 }
@@ -2308,7 +2453,7 @@ fn scan_roots(
                     reason: full_reason,
                     match_detail,
                     risk_flags: Vec::new(),
-                registry: None,
+                    registry: None,
                 })
             };
 
@@ -2353,18 +2498,35 @@ fn scan_roots(
                     let vendor = normalize_publisher_name(&low);
                     let protected = protected_publishers.contains(&low)
                         || protected_publishers.contains(&vendor);
-                    let vendor_match = depth == 0 && !publisher_key.is_empty() && vendor == publisher_key;
+                    let vendor_match =
+                        depth == 0 && !publisher_key.is_empty() && vendor == publisher_key;
                     let publisher_dir = depth == 0 && (protected || vendor_match);
                     let expanded = depth > 0 && !known_vendor;
-                    if matches!(level, LeftoverScanLevel::Advanced) && !publisher_dir && !protected
-                        && !aliases.is_empty() && !matches!(*label, "Çökme dökümleri" | "Başlat Menüsü" | "Ortak Başlat Menüsü")
+                    if matches!(level, LeftoverScanLevel::Advanced)
+                        && !publisher_dir
+                        && !protected
+                        && !aliases.is_empty()
+                        && !matches!(
+                            *label,
+                            "Çökme dökümleri" | "Başlat Menüsü" | "Ortak Başlat Menüsü"
+                        )
                     {
-                        let hint = entry.file_type().ok().and_then(|ft| {
-                            deep::storage_hint(&low, ft.is_dir(), &aliases)
-                        });
+                        let hint = entry
+                            .file_type()
+                            .ok()
+                            .and_then(|ft| deep::storage_hint(&low, ft.is_dir(), &aliases));
                         if let Some(detail) = hint {
-                            if let Some(mut item) = make_fs(&path, "review", LeftoverCategory::FileSystem, label, detail) {
-                                item.risk_flags.push("Ad ve dosya türü eşleşti, uygulama sahipliğini kontrol edin".into());
+                            if let Some(mut item) = make_fs(
+                                &path,
+                                "review",
+                                LeftoverCategory::FileSystem,
+                                label,
+                                detail,
+                            ) {
+                                item.risk_flags.push(
+                                    "Ad ve dosya türü eşleşti, uygulama sahipliğini kontrol edin"
+                                        .into(),
+                                );
                                 local_items.push(item);
                                 continue;
                             }
@@ -2388,12 +2550,23 @@ fn scan_roots(
                             .map(|(_, tok)| ((*tok).clone(), false, true))
                     });
                     if let Some((tok, exact, alias)) = matched {
-                        let cache_file = path.extension().and_then(|s| s.to_str())
-                            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(),
-                                "tmp" | "log" | "cache" | "dmp" | "mdmp" | "hdmp" | "old"));
-                        let plausible = (exact || alias) && entry.file_type().is_ok_and(|t| t.is_dir())
+                        let cache_file =
+                            path.extension()
+                                .and_then(|s| s.to_str())
+                                .is_some_and(|ext| {
+                                    matches!(
+                                        ext.to_ascii_lowercase().as_str(),
+                                        "tmp" | "log" | "cache" | "dmp" | "mdmp" | "hdmp" | "old"
+                                    )
+                                });
+                        let plausible = (exact || alias)
+                            && entry.file_type().is_ok_and(|t| t.is_dir())
                             || cache_file;
-                        if plausible && !publisher_dir && !protected && (!expanded || !is_short_or_common_runtime_token(&tok)) {
+                        if plausible
+                            && !publisher_dir
+                            && !protected
+                            && (!expanded || !is_short_or_common_runtime_token(&tok))
+                        {
                             // A matching basename never proves ownership, even when exact.
                             let tag = "review";
                             let cat = if low.ends_with(".lnk") {
@@ -2412,13 +2585,18 @@ fn scan_roots(
                                 if target_vendor {
                                     it.match_detail.push_str(" • Yayıncı klasörü de eşleşiyor");
                                 }
-                                it.risk_flags.push("Yalnızca ad benzerliği, sahiplik doğrulanamadı".into());
+                                it.risk_flags
+                                    .push("Yalnızca ad benzerliği, sahiplik doğrulanamadı".into());
                                 local_items.push(it);
                                 continue;
                             }
                         }
                     }
-                    let limit = if target_vendor && max_depth == 2 { 5 } else { max_depth };
+                    let limit = if target_vendor && max_depth == 2 {
+                        5
+                    } else {
+                        max_depth
+                    };
                     if !(publisher_dir || (expand && depth < limit))
                         || queue.len() >= 1500
                         || !entry
@@ -2514,7 +2692,9 @@ fn scan_windows_tasks_native(
     let mut task_files = Vec::new();
     let mut stack = vec![tasks_root.clone()];
     while let Some(dir) = stack.pop() {
-        if job.cancelled() { break; }
+        if job.cancelled() {
+            break;
+        }
         let Ok(entries) = std::fs::read_dir(&dir).inspect_err(|e| job.io(e)) else {
             continue;
         };
@@ -2553,7 +2733,9 @@ fn scan_windows_tasks_native(
     task_files
         .par_iter()
         .filter_map(|tf| {
-            if job.cancelled() { return None; }
+            if job.cancelled() {
+                return None;
+            }
             let meta = std::fs::metadata(tf).inspect_err(|e| job.io(e)).ok()?;
             if meta.len() > 256 * 1024 {
                 return None;
@@ -2596,7 +2778,7 @@ fn scan_windows_tasks_native(
                         reason: "Zamanlanmış görev".into(),
                         match_detail: format!("Komut: {expanded}"),
                         risk_flags: Vec::new(),
-                    registry: None,
+                        registry: None,
                     });
                 }
             }
@@ -2652,7 +2834,7 @@ fn scan_windows_extras_native(
             reason: reason.to_string(),
             match_detail,
             risk_flags: Vec::new(),
-        registry: None,
+            registry: None,
         });
     };
 
@@ -2662,20 +2844,42 @@ fn scan_windows_extras_native(
     // 1. Uninstall keys & UWP AppModel keys (32-bit + 64-bit, Safe+)
     if !prog_id.is_empty() && app_kind != "uwp" && app_kind != "extension" {
         let uninst_views: &[(&RegKey, &str, u32, &str)] = &[
-            (&hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", KEY_READ | KEY_WOW64_64KEY, r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
-            (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", KEY_READ | KEY_WOW64_64KEY, r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
-            (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (
+                &hkcu,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                KEY_READ | KEY_WOW64_64KEY,
+                r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            ),
+            (
+                &hklm,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                KEY_READ | KEY_WOW64_64KEY,
+                r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            ),
+            (
+                &hklm,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                KEY_READ | KEY_WOW64_32KEY,
+                r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+            ),
         ];
         for &(root, sub, flags, display_prefix) in uninst_views {
             if !job.step() {
                 break;
             }
             let full_sub = format!(r"{sub}\{prog_id}");
-            let Ok(key) = root.open_subkey_with_flags(&full_sub, flags) else { continue };
-            let location = key.get_value::<String, _>("InstallLocation").unwrap_or_default();
-            let cmd = key.get_value::<String, _>("UninstallString").unwrap_or_default();
+            let Ok(key) = root.open_subkey_with_flags(&full_sub, flags) else {
+                continue;
+            };
+            let location = key
+                .get_value::<String, _>("InstallLocation")
+                .unwrap_or_default();
+            let cmd = key
+                .get_value::<String, _>("UninstallString")
+                .unwrap_or_default();
             if owned_path(&location, &install_loc_norm)
-                || (!cmd.is_empty() && cmd.trim().eq_ignore_ascii_case(req.uninstall_string.trim())) {
+                || (!cmd.is_empty() && cmd.trim().eq_ignore_ascii_case(req.uninstall_string.trim()))
+            {
                 push_item(
                     &mut out,
                     LeftoverCategory::Registry,
@@ -2690,7 +2894,9 @@ fn scan_windows_extras_native(
     }
     if app_kind == "uwp" {
         if let Some(pfn) = extract_uwp_package_family_name(prog_id) {
-            let sub = format!(r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\{pfn}");
+            let sub = format!(
+                r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\{pfn}"
+            );
             if hkcu.open_subkey_with_flags(&sub, KEY_READ).is_ok() {
                 push_item(
                     &mut out,
@@ -2704,7 +2910,9 @@ fn scan_windows_extras_native(
             }
         }
         if !prog_id.is_empty() {
-            let sub = format!(r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\{prog_id}");
+            let sub = format!(
+                r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\{prog_id}"
+            );
             if hkcu.open_subkey_with_flags(&sub, KEY_READ).is_ok() {
                 push_item(
                     &mut out,
@@ -2721,12 +2929,42 @@ fn scan_windows_extras_native(
 
     // 2. Run / RunOnce (32-bit + 64-bit, Safe+)
     let run_views: &[(&RegKey, &str, u32, &str)] = &[
-        (&hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", KEY_READ | KEY_WOW64_64KEY, r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
-        (&hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", KEY_READ | KEY_WOW64_64KEY, r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
-        (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", KEY_READ | KEY_WOW64_64KEY, r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
-        (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", KEY_READ | KEY_WOW64_64KEY, r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
-        (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
-        (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce"),
+        (
+            &hkcu,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            KEY_READ | KEY_WOW64_64KEY,
+            r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        ),
+        (
+            &hkcu,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+            KEY_READ | KEY_WOW64_64KEY,
+            r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+        ),
+        (
+            &hklm,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            KEY_READ | KEY_WOW64_64KEY,
+            r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        ),
+        (
+            &hklm,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+            KEY_READ | KEY_WOW64_64KEY,
+            r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+        ),
+        (
+            &hklm,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            KEY_READ | KEY_WOW64_32KEY,
+            r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+        ),
+        (
+            &hklm,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+            KEY_READ | KEY_WOW64_32KEY,
+            r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce",
+        ),
     ];
     for &(root, sub, flags, display_prefix) in run_views {
         if !job.step() {
@@ -2744,9 +2982,10 @@ fn scan_windows_extras_native(
             }
             let text = String::from_utf8_lossy(&val_data.bytes);
             let clean = text.trim_end_matches('\0');
-            let val_str: String = key.get_value(&val_name).unwrap_or_else(|_| clean.to_string());
-            let hit_loc = install_loc_norm.len() > 6
-                && owned_command(&val_str, &install_loc_norm);
+            let val_str: String = key
+                .get_value(&val_name)
+                .unwrap_or_else(|_| clean.to_string());
+            let hit_loc = install_loc_norm.len() > 6 && owned_command(&val_str, &install_loc_norm);
             if hit_loc {
                 push_item(
                     &mut out,
@@ -2765,16 +3004,37 @@ fn scan_windows_extras_native(
     }
 
     // 3. Moderate (Dengeli) + Advanced (Derin)
-    if matches!(level, LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced) {
+    if matches!(
+        level,
+        LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced
+    ) {
         // 3a. HKCU/HKLM Software (64-bit + 32-bit).
         let publisher_key = normalize_publisher_name(&req.publisher);
         let product_key = compact_app_name(&strip_version_and_qualifiers(&req.program_name));
-        let is_product = |name: &str| !is_short_or_common_runtime_token(&product_key)
-            && !is_stopword(&product_key) && compact_app_name(name) == product_key;
+        let is_product = |name: &str| {
+            !is_short_or_common_runtime_token(&product_key)
+                && !is_stopword(&product_key)
+                && compact_app_name(name) == product_key
+        };
         let sw_views: &[(&RegKey, &str, u32, &str)] = &[
-            (&hkcu, "SOFTWARE", KEY_READ | KEY_WOW64_64KEY, r"HKCU:\SOFTWARE"),
-            (&hklm, "SOFTWARE", KEY_READ | KEY_WOW64_64KEY, r"HKLM:\SOFTWARE"),
-            (&hklm, "SOFTWARE", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\WOW6432Node"),
+            (
+                &hkcu,
+                "SOFTWARE",
+                KEY_READ | KEY_WOW64_64KEY,
+                r"HKCU:\SOFTWARE",
+            ),
+            (
+                &hklm,
+                "SOFTWARE",
+                KEY_READ | KEY_WOW64_64KEY,
+                r"HKLM:\SOFTWARE",
+            ),
+            (
+                &hklm,
+                "SOFTWARE",
+                KEY_READ | KEY_WOW64_32KEY,
+                r"HKLM:\SOFTWARE\WOW6432Node",
+            ),
         ];
         for &(root, sub, flags, display_prefix) in sw_views {
             if !job.step() {
@@ -2792,16 +3052,38 @@ fn scan_windows_extras_native(
                     break;
                 }
                 let child_low = child_name.trim().to_lowercase();
-                if install_loc_norm.len() <= 6 { break; }
-                let Ok(child) = sw_key.open_subkey_with_flags(&child_name, flags) else { continue };
-                let target_vendor = !publisher_key.is_empty() && normalize_publisher_name(&child_low) == publisher_key;
+                if install_loc_norm.len() <= 6 {
+                    break;
+                }
+                let Ok(child) = sw_key.open_subkey_with_flags(&child_name, flags) else {
+                    continue;
+                };
+                let target_vendor = !publisher_key.is_empty()
+                    && normalize_publisher_name(&child_low) == publisher_key;
                 let vendor = protected_publishers.contains(&child_low) || target_vendor;
                 let mut inspect = |key: &RegKey, key_path: &str| {
-                    if key_path.contains("::") || !is_safe_registry_path(key_path) { return; }
-                    let basic = ["InstallLocation", "InstallDir", "InstallPath", "ApplicationPath", "Path"];
+                    if key_path.contains("::") || !is_safe_registry_path(key_path) {
+                        return;
+                    }
+                    let basic = [
+                        "InstallLocation",
+                        "InstallDir",
+                        "InstallPath",
+                        "ApplicationPath",
+                        "Path",
+                    ];
                     let extra: &[&str] = if matches!(level, LeftoverScanLevel::Advanced) {
-                        &["InstallFolder", "InstallDirectory", "AppPath", "ExePath", "ExecutablePath", "BaseDir"]
-                    } else { &[] };
+                        &[
+                            "InstallFolder",
+                            "InstallDirectory",
+                            "AppPath",
+                            "ExePath",
+                            "ExecutablePath",
+                            "BaseDir",
+                        ]
+                    } else {
+                        &[]
+                    };
                     for field in basic.into_iter().chain(extra.iter().copied()) {
                         if !job.step() {
                             break;
@@ -2810,9 +3092,15 @@ fn scan_windows_extras_native(
                             continue;
                         };
                         if owned_path(&value, &install_loc_norm) {
-                            push_item(&mut out, LeftoverCategory::Registry, "registry_value",
-                                format!("{key_path}::{field}"), "review", "Kayıtlı kurulum yolu",
-                                format!("{field} = {value}"));
+                            push_item(
+                                &mut out,
+                                LeftoverCategory::Registry,
+                                "registry_value",
+                                format!("{key_path}::{field}"),
+                                "review",
+                                "Kayıtlı kurulum yolu",
+                                format!("{field} = {value}"),
+                            );
                         }
                     }
                 };
@@ -2828,10 +3116,17 @@ fn scan_windows_extras_native(
                         if let Ok(key) = child.open_subkey_with_flags(&sub, flags) {
                             let sub_path = format!(r"{key_path}\{sub}");
                             inspect(&key, &sub_path);
-                            if matches!(level, LeftoverScanLevel::Advanced) && nested_budget > 0
+                            if matches!(level, LeftoverScanLevel::Advanced)
+                                && nested_budget > 0
                                 && (target_vendor || is_product(&child_name) || is_product(&sub))
                             {
-                                deep::nested_preferences(&key, &sub_path, flags, &mut nested_budget, &mut inspect);
+                                deep::nested_preferences(
+                                    &key,
+                                    &sub_path,
+                                    flags,
+                                    &mut nested_budget,
+                                    &mut inspect,
+                                );
                             }
                         }
                     }
@@ -2841,9 +3136,24 @@ fn scan_windows_extras_native(
 
         // 3b. App Paths (32-bit + 64-bit)
         let ap_views: &[(&RegKey, &str, u32, &str)] = &[
-            (&hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", KEY_READ | KEY_WOW64_64KEY, r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
-            (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", KEY_READ | KEY_WOW64_64KEY, r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
-            (&hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths"),
+            (
+                &hkcu,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+                KEY_READ | KEY_WOW64_64KEY,
+                r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+            ),
+            (
+                &hklm,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+                KEY_READ | KEY_WOW64_64KEY,
+                r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+            ),
+            (
+                &hklm,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+                KEY_READ | KEY_WOW64_32KEY,
+                r"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths",
+            ),
         ];
         for &(root, sub, flags, display_prefix) in ap_views {
             if !job.step() {
@@ -2864,8 +3174,7 @@ fn scan_windows_extras_native(
                     .ok()
                     .and_then(|ck| ck.get_value("").ok())
                     .unwrap_or_default();
-                let hit_loc = install_loc_norm.len() > 6
-                    && owned_path(&def_val, &install_loc_norm);
+                let hit_loc = install_loc_norm.len() > 6 && owned_path(&def_val, &install_loc_norm);
                 if hit_loc {
                     push_item(
                         &mut out,
@@ -2885,8 +3194,18 @@ fn scan_windows_extras_native(
 
         // 3c. Classes\Applications
         let apps_views: &[(&RegKey, &str, u32, &str)] = &[
-            (&hkcu, r"Software\Classes\Applications", KEY_READ, r"HKCU:\Software\Classes\Applications"),
-            (&hklm, r"SOFTWARE\Classes\Applications", KEY_READ | KEY_WOW64_64KEY, r"HKLM:\SOFTWARE\Classes\Applications"),
+            (
+                &hkcu,
+                r"Software\Classes\Applications",
+                KEY_READ,
+                r"HKCU:\Software\Classes\Applications",
+            ),
+            (
+                &hklm,
+                r"SOFTWARE\Classes\Applications",
+                KEY_READ | KEY_WOW64_64KEY,
+                r"HKLM:\SOFTWARE\Classes\Applications",
+            ),
         ];
         for &(root, sub, flags, display_prefix) in apps_views {
             if !job.step() {
@@ -2907,8 +3226,8 @@ fn scan_windows_extras_native(
                     .ok()
                     .and_then(|ck| ck.get_value("").ok())
                     .unwrap_or_default();
-                let hit_loc = install_loc_norm.len() > 6
-                    && owned_command(&cmd_val, &install_loc_norm);
+                let hit_loc =
+                    install_loc_norm.len() > 6 && owned_command(&cmd_val, &install_loc_norm);
                 if hit_loc {
                     push_item(
                         &mut out,
@@ -3025,9 +3344,24 @@ fn scan_windows_extras_native(
         // CLSID (InprocServer32 / LocalServer32) strictly matching InstallLocation
         if install_loc_norm.len() > 6 {
             let clsid_specs: &[(bool, &str, u32, &str)] = &[
-                (false, r"Software\Classes\CLSID", KEY_READ, r"HKCU:\Software\Classes\CLSID"),
-                (true, r"SOFTWARE\Classes\CLSID", KEY_READ | KEY_WOW64_64KEY, r"HKLM:\SOFTWARE\Classes\CLSID"),
-                (true, r"SOFTWARE\Classes\CLSID", KEY_READ | KEY_WOW64_32KEY, r"HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID"),
+                (
+                    false,
+                    r"Software\Classes\CLSID",
+                    KEY_READ,
+                    r"HKCU:\Software\Classes\CLSID",
+                ),
+                (
+                    true,
+                    r"SOFTWARE\Classes\CLSID",
+                    KEY_READ | KEY_WOW64_64KEY,
+                    r"HKLM:\SOFTWARE\Classes\CLSID",
+                ),
+                (
+                    true,
+                    r"SOFTWARE\Classes\CLSID",
+                    KEY_READ | KEY_WOW64_32KEY,
+                    r"HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID",
+                ),
             ];
             for &(is_hklm, sub, flags, display_prefix) in clsid_specs {
                 if !job.step() {
@@ -3106,11 +3440,12 @@ fn scan_windows_extras_native(
                         }
                         let s = seg.trim();
                         if !s.is_empty() {
-                            let seg_norm = normalize_lexical(Path::new(&expand_windows_env_vars(s)))
-                                .to_string_lossy()
-                                .replace('/', "\\")
-                                .trim_end_matches('\\')
-                                .to_ascii_lowercase();
+                            let seg_norm =
+                                normalize_lexical(Path::new(&expand_windows_env_vars(s)))
+                                    .to_string_lossy()
+                                    .replace('/', "\\")
+                                    .trim_end_matches('\\')
+                                    .to_ascii_lowercase();
                             if seg_norm == install_loc_norm
                                 || seg_norm.starts_with(&format!(r"{install_loc_norm}\"))
                             {
@@ -3138,8 +3473,8 @@ fn scan_windows_extras_native(
 #[allow(dead_code)]
 fn delete_registry_item_native(raw_path: &str, expected: Option<[u8; 32]>) -> bool {
     use winreg::enums::{
-        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, KEY_WOW64_32KEY,
-        KEY_WOW64_64KEY,
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+        KEY_WRITE,
     };
     use winreg::RegKey;
 
@@ -3149,16 +3484,24 @@ fn delete_registry_item_native(raw_path: &str, expected: Option<[u8; 32]>) -> bo
     };
     let upper = key_part.to_ascii_uppercase();
     let (root_hkey, rest) = if upper.starts_with(r"HKCU:\") {
-        let Some(r) = key_part.get(6..) else { return false };
+        let Some(r) = key_part.get(6..) else {
+            return false;
+        };
         (HKEY_CURRENT_USER, r)
     } else if upper.starts_with(r"HKLM:\") {
-        let Some(r) = key_part.get(6..) else { return false };
+        let Some(r) = key_part.get(6..) else {
+            return false;
+        };
         (HKEY_LOCAL_MACHINE, r)
     } else if upper.starts_with(r"HKCU\") {
-        let Some(r) = key_part.get(5..) else { return false };
+        let Some(r) = key_part.get(5..) else {
+            return false;
+        };
         (HKEY_CURRENT_USER, r)
     } else if upper.starts_with(r"HKLM\") {
-        let Some(r) = key_part.get(5..) else { return false };
+        let Some(r) = key_part.get(5..) else {
+            return false;
+        };
         (HKEY_LOCAL_MACHINE, r)
     } else {
         return false;
@@ -3225,7 +3568,10 @@ pub(crate) fn remove_single_path_segment_raw(
         return None;
     }
 
-    let target_norm = target.trim().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let target_norm = target
+        .trim()
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
     if target_norm.is_empty() || !raw_bytes.len().is_multiple_of(2) {
         return None;
     }
@@ -3247,7 +3593,10 @@ pub(crate) fn remove_single_path_segment_raw(
     let segments: Vec<&str> = decoded.split(';').collect();
     let mut match_index: Option<usize> = None;
     for (idx, seg) in segments.iter().enumerate() {
-        let seg_norm = seg.trim().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        let seg_norm = seg
+            .trim()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase();
         if !seg_norm.is_empty() && seg_norm == target_norm {
             if match_index.is_some() {
                 // Ambiguous: multiple matching segments -> refuse write.
@@ -3495,7 +3844,11 @@ pub async fn scan_with_job(
                         decision: Default::default(),
                         id: random_id("lo_tr"),
                         category: LeftoverCategory::FileSystem,
-                        kind: if is_dir { "directory".into() } else { "file".into() },
+                        kind: if is_dir {
+                            "directory".into()
+                        } else {
+                            "file".into()
+                        },
                         path: p.to_string_lossy().into_owned(),
                         size_bytes: sz,
                         confidence,
@@ -3504,7 +3857,7 @@ pub async fn scan_with_job(
                         reason: "İzleme kaydı".into(),
                         match_detail: "Kurulum izleme günlüğü".into(),
                         risk_flags: Vec::new(),
-                    registry: None,
+                        registry: None,
                     });
                 }
             }
@@ -3513,7 +3866,9 @@ pub async fn scan_with_job(
 
         // 0b. Squirrel / Electron root detection (%LocalAppData%\<App>\Update.exe + packages\/SquirrelSetup.log)
         if !is_shared_launcher_or_host(&req_clone.uninstall_string) {
-            if let Some(sq) = detect_squirrel_info(&req_clone.install_location, &req_clone.uninstall_string) {
+            if let Some(sq) =
+                detect_squirrel_info(&req_clone.install_location, &req_clone.uninstall_string)
+            {
                 let norm = sq.root_dir.to_string_lossy().to_lowercase();
                 if !direct_seen.contains(&norm)
                     && is_safe_force_uninstall_dir(&sq.root_dir)
@@ -3543,7 +3898,7 @@ pub async fn scan_with_job(
                             "Update.exe + SquirrelSetup.log".into()
                         },
                         risk_flags: Vec::new(),
-                    registry: None,
+                        registry: None,
                     });
                 }
             }
@@ -3551,7 +3906,12 @@ pub async fn scan_with_job(
 
         // 1. Direct install location (never flag a shared launcher root or launcher binary)
         if !req_clone.install_location.trim().is_empty() {
-            let p = Path::new(req_clone.install_location.trim().trim_start_matches(r"\\?\"));
+            let p = Path::new(
+                req_clone
+                    .install_location
+                    .trim()
+                    .trim_start_matches(r"\\?\"),
+            );
             if let Ok(meta) = std::fs::symlink_metadata(p) {
                 let is_dir = meta.is_dir();
                 if !meta.file_type().is_symlink()
@@ -3560,7 +3920,11 @@ pub async fn scan_with_job(
                     && !crate::security::is_protected_browser_data_path(&p.to_string_lossy())
                     && !p.join("User Data").is_dir()
                     && !p.join("Profiles").is_dir()
-                    && !is_protected_launcher_path(p, &req_clone.program_name, &req_clone.program_id)
+                    && !is_protected_launcher_path(
+                        p,
+                        &req_clone.program_name,
+                        &req_clone.program_id,
+                    )
                 {
                     let sz = if is_dir {
                         dir_size_bounded(p, 2_500)
@@ -3573,7 +3937,11 @@ pub async fn scan_with_job(
                         decision: Default::default(),
                         id: random_id("lo_dir"),
                         category: LeftoverCategory::FileSystem,
-                        kind: if is_dir { "directory".into() } else { "file".into() },
+                        kind: if is_dir {
+                            "directory".into()
+                        } else {
+                            "file".into()
+                        },
                         path: p.to_string_lossy().into_owned(),
                         size_bytes: sz,
                         confidence,
@@ -3586,7 +3954,7 @@ pub async fn scan_with_job(
                             "Doğrudan kayıtlı InstallLocation".into()
                         },
                         risk_flags: Vec::new(),
-                    registry: None,
+                        registry: None,
                     });
                 }
             }
@@ -3599,8 +3967,7 @@ pub async fn scan_with_job(
             let Ok(meta) = std::fs::symlink_metadata(p) else {
                 continue;
             };
-            if meta.file_type().is_symlink()
-                || crate::windows_system::is_path_reparse_or_offline(p)
+            if meta.file_type().is_symlink() || crate::windows_system::is_path_reparse_or_offline(p)
             {
                 continue;
             }
@@ -3617,7 +3984,11 @@ pub async fn scan_with_job(
                     decision: Default::default(),
                     id: random_id("lo_tr"),
                     category: LeftoverCategory::FileSystem,
-                    kind: if is_dir { "directory".into() } else { "file".into() },
+                    kind: if is_dir {
+                        "directory".into()
+                    } else {
+                        "file".into()
+                    },
                     path: p.to_string_lossy().into_owned(),
                     size_bytes: sz,
                     confidence,
@@ -3626,7 +3997,7 @@ pub async fn scan_with_job(
                     reason: "İzleme kaydı".into(),
                     match_detail: "Kurulum izleme günlüğü".into(),
                     risk_flags: Vec::new(),
-                registry: None,
+                    registry: None,
                 });
             }
         }
@@ -3647,9 +4018,9 @@ pub async fn scan_with_job(
             roots.push((sm_user.clone(), "Başlat Menüsü", false));
             shortcut_roots.push(sm_user);
         }
-        if let Some(startup) = crate::windows_system::known_folder_path(
-            crate::windows_system::KnownFolder::Startup,
-        ) {
+        if let Some(startup) =
+            crate::windows_system::known_folder_path(crate::windows_system::KnownFolder::Startup)
+        {
             if startup.is_dir() {
                 shortcut_roots.push(startup);
             }
@@ -3663,20 +4034,26 @@ pub async fn scan_with_job(
             ) {
                 roots.push((ll, "AppData\\LocalLow", false));
             }
-            if matches!(req_clone.level, LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced) {
+            if matches!(
+                req_clone.level,
+                LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced
+            ) {
                 roots.push((p.join("Programs"), "AppData\\Local\\Programs", true));
                 roots.push((p.join("CrashDumps"), "Çökme dökümleri", true));
             }
         }
-        if let Some(desk) = crate::windows_system::known_folder_path(
-            crate::windows_system::KnownFolder::Desktop,
-        ) {
+        if let Some(desk) =
+            crate::windows_system::known_folder_path(crate::windows_system::KnownFolder::Desktop)
+        {
             shortcut_roots.push(desk);
         }
         if let Some(sm_common) = crate::windows_system::known_folder_path(
             crate::windows_system::KnownFolder::CommonStartMenuPrograms,
         ) {
-            if matches!(req_clone.level, LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced) {
+            if matches!(
+                req_clone.level,
+                LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced
+            ) {
                 roots.push((sm_common.clone(), "Ortak Başlat Menüsü", false));
             }
             shortcut_roots.push(sm_common);
@@ -3701,7 +4078,10 @@ pub async fn scan_with_job(
                 }
             }
         }
-        if matches!(req_clone.level, LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced) {
+        if matches!(
+            req_clone.level,
+            LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced
+        ) {
             for (env_key, label) in [
                 ("ProgramFiles", "Program Files"),
                 ("ProgramFiles(x86)", "Program Files (x86)"),
@@ -3750,7 +4130,8 @@ pub async fn scan_with_job(
                                 continue;
                             }
                             let sz = meta.len();
-                            let (score, confidence, sel) = score_candidate("review", req_clone.level);
+                            let (score, confidence, sel) =
+                                score_candidate("review", req_clone.level);
                             items.push(LeftoverItem {
                                 decision: Default::default(),
                                 id: random_id("lo_pf"),
@@ -3764,7 +4145,7 @@ pub async fn scan_with_job(
                                 reason: "Prefetch".into(),
                                 match_detail: "Çalıştırma önbelleği (*.pf)".into(),
                                 risk_flags: Vec::new(),
-                            registry: None,
+                                registry: None,
                             });
                         }
                     }
@@ -3790,25 +4171,40 @@ pub async fn scan_with_job(
             for base in ["PROGRAMDATA", "LOCALAPPDATA"] {
                 if let Some(dir) = std::env::var_os(base) {
                     for folder in ["ReportArchive", "ReportQueue"] {
-                        let root = PathBuf::from(&dir).join(r"Microsoft\Windows\WER").join(folder);
+                        let root = PathBuf::from(&dir)
+                            .join(r"Microsoft\Windows\WER")
+                            .join(folder);
                         for item in scan_error_reports(&root, &install_loc_norm, &mut binaries) {
                             if matches!(req_clone.level, LeftoverScanLevel::Advanced) {
                                 for dump in deep::report_dumps(Path::new(&item.path)) {
-                                    if direct_seen.insert(dump.path.to_lowercase()) { items.push(dump); }
+                                    if direct_seen.insert(dump.path.to_lowercase()) {
+                                        items.push(dump);
+                                    }
                                 }
                             }
-                            if direct_seen.insert(item.path.to_lowercase()) { items.push(item); }
+                            if direct_seen.insert(item.path.to_lowercase()) {
+                                items.push(item);
+                            }
                         }
                     }
                 }
             }
             if matches!(req_clone.level, LeftoverScanLevel::Advanced) && !job.cancelled() {
                 #[cfg(windows)]
-                items.extend(deep::executable_preferences(&install_loc_norm, &mut binaries));
+                items.extend(deep::executable_preferences(
+                    &install_loc_norm,
+                    &mut binaries,
+                ));
                 if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-                    let mirror = deep::virtual_store(&local, Path::new(&req_clone.install_location));
-                    for item in mirror.into_iter().chain(deep::crash_dumps(&local.join("CrashDumps"), &binaries)) {
-                        if direct_seen.insert(item.path.to_lowercase()) { items.push(item); }
+                    let mirror =
+                        deep::virtual_store(&local, Path::new(&req_clone.install_location));
+                    for item in mirror
+                        .into_iter()
+                        .chain(deep::crash_dumps(&local.join("CrashDumps"), &binaries))
+                    {
+                        if direct_seen.insert(item.path.to_lowercase()) {
+                            items.push(item);
+                        }
                     }
                 }
             }
@@ -3846,7 +4242,8 @@ pub async fn scan_with_job(
                 ) {
                     if direct_seen.insert(link.path.to_lowercase()) {
                         link.selected_by_default = false;
-                        link.risk_flags.push("Son kullanılan veya sabitlenmiş kısayol".into());
+                        link.risk_flags
+                            .push("Son kullanılan veya sabitlenmiş kısayol".into());
                         items.push(link);
                     }
                 }
@@ -3859,7 +4256,9 @@ pub async fn scan_with_job(
                 req_clone.level,
                 &job,
             ) {
-                if item.category == LeftoverCategory::Shortcut { continue; }
+                if item.category == LeftoverCategory::Shortcut {
+                    continue;
+                }
                 items.push(item);
             }
         }
@@ -3884,7 +4283,10 @@ pub async fn scan_with_job(
         let ext_job = job.clone();
         let extra_task = tokio::task::spawn_blocking(move || {
             let mut out = Vec::new();
-            if matches!(req_ext.level, LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced) {
+            if matches!(
+                req_ext.level,
+                LeftoverScanLevel::Moderate | LeftoverScanLevel::Advanced
+            ) {
                 let assoc = associations::scan_associations(&req_ext, &exes_ext, &ext_job);
                 ext_job.record_provider(assoc.result);
                 out.extend(assoc.items);
@@ -3936,7 +4338,7 @@ pub async fn scan_with_job(
                 reason: "İzleme kaydı".into(),
                 match_detail: "Kurulum izleme günlüğü".into(),
                 risk_flags: Vec::new(),
-            registry: None,
+                registry: None,
             });
         }
     }
@@ -3970,7 +4372,8 @@ pub async fn scan_with_job(
         .filter(|p| {
             let same_id = !req.program_id.trim().is_empty()
                 && p.id.trim().eq_ignore_ascii_case(req.program_id.trim());
-            let same_name = req.program_id.trim().is_empty() && !req.program_name.trim().is_empty()
+            let same_name = req.program_id.trim().is_empty()
+                && !req.program_name.trim().is_empty()
                 && p.name.trim().eq_ignore_ascii_case(req.program_name.trim());
             !(same_id || same_name)
         })
@@ -3989,9 +4392,13 @@ pub async fn scan_with_job(
         .collect();
     if !protected_paths.is_empty() || !other_names_low.is_empty() {
         items.retain(|item| match item.category {
-            LeftoverCategory::FileSystem | LeftoverCategory::Shortcut | LeftoverCategory::Environment => {
+            LeftoverCategory::FileSystem
+            | LeftoverCategory::Shortcut
+            | LeftoverCategory::Environment => {
                 let path = Path::new(&item.path);
-                let name_conflict = path.file_name().and_then(|n| n.to_str())
+                let name_conflict = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
                     .is_some_and(|n| other_names_low.contains(&n.to_lowercase()));
                 !name_conflict && !is_path_conflicting_with_installed(path, &protected_paths)
             }
@@ -4019,16 +4426,12 @@ pub async fn scan_with_job(
     // Hard-block shared launcher binaries, root directories, and launcher registry keys
     // unless the target being uninstalled IS that launcher itself.
     items.retain(|item| match item.category {
-        LeftoverCategory::FileSystem | LeftoverCategory::Shortcut => !is_protected_launcher_path(
-            Path::new(&item.path),
-            &req.program_name,
-            &req.program_id,
-        ),
-        LeftoverCategory::Registry => !is_protected_launcher_registry_path(
-            &item.path,
-            &req.program_name,
-            &req.program_id,
-        ),
+        LeftoverCategory::FileSystem | LeftoverCategory::Shortcut => {
+            !is_protected_launcher_path(Path::new(&item.path), &req.program_name, &req.program_id)
+        }
+        LeftoverCategory::Registry => {
+            !is_protected_launcher_registry_path(&item.path, &req.program_name, &req.program_id)
+        }
         _ => true,
     });
 
@@ -4036,7 +4439,10 @@ pub async fn scan_with_job(
     if !app_settings.excluded_paths.is_empty() {
         let excluded = deep::excluded_paths(&app_settings);
         items.retain(|item| {
-            if matches!(item.category, LeftoverCategory::FileSystem | LeftoverCategory::Shortcut) {
+            if matches!(
+                item.category,
+                LeftoverCategory::FileSystem | LeftoverCategory::Shortcut
+            ) {
                 !is_path_conflicting_with_installed(Path::new(&item.path), &excluded)
             } else {
                 true
@@ -4049,12 +4455,14 @@ pub async fn scan_with_job(
             if inferred {
                 item.confidence = LeftoverConfidence::Review;
                 item.score = item.score.min(59);
-                item.risk_flags.push("Kurulum yolu kaldırma komutundan tahmin edildi".into());
+                item.risk_flags
+                    .push("Kurulum yolu kaldırma komutundan tahmin edildi".into());
             }
             // Broad application folders can contain user-created data.
             if item.kind == "directory" {
                 item.selected_by_default = false;
-                item.risk_flags.push("Klasör içeriğini silmeden önce inceleyin".into());
+                item.risk_flags
+                    .push("Klasör içeriğini silmeden önce inceleyin".into());
             }
         }
     }
@@ -4079,7 +4487,11 @@ pub async fn scan_with_job(
 
     // Deep Registry walk runs ONLY for Advanced level desktop programs on its own worker slot
     // and progress tracker without consuming the 150k shared budget or 60s timeout.
-    if matches!(req.level, LeftoverScanLevel::Advanced) && !is_extension && !is_uwp && !job.cancelled() {
+    if matches!(req.level, LeftoverScanLevel::Advanced)
+        && !is_extension
+        && !is_uwp
+        && !job.cancelled()
+    {
         let tracker_q = job.registry_tracker();
         tracker_q.set_state_stage(
             registry::RegistryProgressState::Queued,
@@ -4143,9 +4555,7 @@ pub async fn scan_with_job(
                     pre_uninstall_known_tree_keys: pre_known_keys,
                     pre_uninstall_known_values: pre_known_vals,
                     inventory_complete: complete,
-                    is_msi_product: owner
-                        .as_ref()
-                        .is_some_and(|o| o.program.windows_installer),
+                    is_msi_product: owner.as_ref().is_some_and(|o| o.program.windows_installer),
                     is_system_component: false,
                     is_protected_launcher: is_target_itself_launcher(
                         &req.program_name,
@@ -4189,16 +4599,16 @@ pub async fn scan_with_job(
                 })
                 .await;
                 if let Ok((walk_out, current_sid, is_sys_comp)) = deep_res {
-                    let worst = walk_out
-                        .coverage
-                        .iter()
-                        .fold(registry::RegistryCoverageState::Complete, |acc, c| {
+                    let worst = walk_out.coverage.iter().fold(
+                        registry::RegistryCoverageState::Complete,
+                        |acc, c| {
                             if c.state == registry::RegistryCoverageState::Excluded {
                                 acc
                             } else {
                                 acc.worst(c.state)
                             }
-                        });
+                        },
+                    );
                     match worst {
                         registry::RegistryCoverageState::Cancelled => {
                             job.mark_provider_issue(
@@ -4299,9 +4709,7 @@ pub async fn scan_with_job(
                                 req.install_location.clone(),
                                 binaries_before.clone(),
                                 owner.as_ref().and_then(|o| o.snapshot.msi_product.clone()),
-                                owner
-                                    .as_ref()
-                                    .is_some_and(|o| o.program.windows_installer),
+                                owner.as_ref().is_some_and(|o| o.program.windows_installer),
                                 owner.is_some(),
                                 owner
                                     .as_ref()
@@ -4313,11 +4721,9 @@ pub async fn scan_with_job(
                             plan.is_system_component = is_sys_comp;
                             plan.uninstall_succeeded = owner.is_some();
                             plan.uninstall_absence_proven = uninstall_absence_proven;
-                            plan.is_protected_launcher = is_target_itself_launcher(
-                                &req.program_name,
-                                &req.program_id,
-                            )
-                            .is_some();
+                            plan.is_protected_launcher =
+                                is_target_itself_launcher(&req.program_name, &req.program_id)
+                                    .is_some();
                             built_registry_plan = Some(plan);
                         }
                     }
@@ -4413,7 +4819,10 @@ async fn clean_verified_with_excluded(
             deep::excluded_paths(&settings)
         }
     };
-    if req.items.iter().any(|i| is_file_leftover_category(i.category))
+    if req
+        .items
+        .iter()
+        .any(|i| is_file_leftover_category(i.category))
         && !is_file_delete_mode_supported(req.delete_mode)
     {
         return rejected_clean_report_with(&req.items, job.cancelled(), |item| {
@@ -4477,23 +4886,28 @@ async fn clean_verified_with_excluded(
     #[cfg(not(windows))]
     let extension_browser_running = false;
     let mut reg_paths: Vec<String> = Vec::new();
-    if req.items.iter().any(|i| i.category == LeftoverCategory::Environment) {
+    if req
+        .items
+        .iter()
+        .any(|i| i.category == LeftoverCategory::Environment)
+    {
         reg_paths.push(r"HKCU\Environment".to_string());
     }
 
-    let (registry_backup_file, mut registry_backup_aborted) = if !job.cancelled() && !reg_paths.is_empty() {
-        match export_registry_keys_snapshot(
-            Some(format!("Kalıntı Yedeği: {}", req.program_name)),
-            &reg_paths,
-        )
-        .await
-        {
-            Ok(snap) => (Some(snap.file_name), false),
-            Err(_) => (None, true),
-        }
-    } else {
-        (None, false)
-    };
+    let (registry_backup_file, mut registry_backup_aborted) =
+        if !job.cancelled() && !reg_paths.is_empty() {
+            match export_registry_keys_snapshot(
+                Some(format!("Kalıntı Yedeği: {}", req.program_name)),
+                &reg_paths,
+            )
+            .await
+            {
+                Ok(snap) => (Some(snap.file_name), false),
+                Err(_) => (None, true),
+            }
+        } else {
+            (None, false)
+        };
 
     let mut deleted_count = 0usize;
     let mut bytes_freed = 0u64;
@@ -4566,11 +4980,8 @@ async fn clean_verified_with_excluded(
                     registry_view: p.registry_view.clone(),
                 })
                 .collect();
-            let active_has_conflict = registry::plan::evaluate_active_conflicts(
-                &plan,
-                &active_snaps,
-                inventory_complete,
-            );
+            let active_has_conflict =
+                registry::plan::evaluate_active_conflicts(&plan, &active_snaps, inventory_complete);
             plan.inventory_complete = inventory_complete;
             plan.uninstall_absence_proven = registry::plan::prove_independent_absence(
                 &plan.program_install_location,
@@ -4624,7 +5035,8 @@ async fn clean_verified_with_excluded(
                     item_id: it.id.clone(),
                     path: it.path.clone(),
                     status: LeftoverVerificationStatus::Kept,
-                    detail: "Geçerli bir işlem planı olmadan kayıt defteri yazması engellendi".into(),
+                    detail: "Geçerli bir işlem planı olmadan kayıt defteri yazması engellendi"
+                        .into(),
                 });
                 registry_results.push(registry::RegistryItemResult {
                     item_id: it.id.clone(),
@@ -4720,30 +5132,31 @@ async fn clean_verified_with_excluded(
                     });
                     continue;
                 }
-                let (clean_real, _) = match crate::security::validate_and_canonicalize_destructive_path(
-                    raw_p,
-                    crate::security::DestructivePathCheck {
-                        target_name: &req.program_name,
-                        target_id: &req.program_id,
-                        expect_dir: Some(item.kind == "directory"),
-                        allow_prefetch_file: true,
-                        allow_extension_id: allow_ext_id.as_deref(),
-                    },
-                )
-                .await
-                {
-                    Ok(v) => v,
-                    Err(_) => {
-                        failed_items.push(item.path.clone());
-                        verification.push(LeftoverVerificationItem {
-                            item_id: item.id.clone(),
-                            path: item.path.clone(),
-                            status: LeftoverVerificationStatus::Kept,
-                            detail: "Güvenlik engeli".into(),
-                        });
-                        continue;
-                    }
-                };
+                let (clean_real, _) =
+                    match crate::security::validate_and_canonicalize_destructive_path(
+                        raw_p,
+                        crate::security::DestructivePathCheck {
+                            target_name: &req.program_name,
+                            target_id: &req.program_id,
+                            expect_dir: Some(item.kind == "directory"),
+                            allow_prefetch_file: true,
+                            allow_extension_id: allow_ext_id.as_deref(),
+                        },
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(_) => {
+                            failed_items.push(item.path.clone());
+                            verification.push(LeftoverVerificationItem {
+                                item_id: item.id.clone(),
+                                path: item.path.clone(),
+                                status: LeftoverVerificationStatus::Kept,
+                                detail: "Güvenlik engeli".into(),
+                            });
+                            continue;
+                        }
+                    };
                 if is_path_conflicting_with_installed(&clean_real, &excluded) {
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
@@ -4781,11 +5194,14 @@ async fn clean_verified_with_excluded(
                     }
                     #[cfg(not(windows))]
                     {
-                        if normalize_lexical(&path) != normalize_lexical(Path::new(&candidate.path)) {
-                            return Err(VerifiedDeleteError::PathVerification(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "Resolved path does not match candidate path",
-                            )));
+                        if normalize_lexical(&path) != normalize_lexical(Path::new(&candidate.path))
+                        {
+                            return Err(VerifiedDeleteError::PathVerification(
+                                std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "Resolved path does not match candidate path",
+                                ),
+                            ));
                         }
                     }
                     match mode {
@@ -4795,8 +5211,10 @@ async fn clean_verified_with_excluded(
                             // TOCTOU-free identity/content/emptiness. Fail closed with Kept.
                             Err(VerifiedDeleteError::RecycleBinUnsupported)
                         }
-                        LeftoverDeleteMode::Permanent => policy::remove_permanent(&candidate, &guard)
-                            .map_err(VerifiedDeleteError::Permanent),
+                        LeftoverDeleteMode::Permanent => {
+                            policy::remove_permanent(&candidate, &guard)
+                                .map_err(VerifiedDeleteError::Permanent)
+                        }
                     }
                 })
                 .await
@@ -4820,7 +5238,9 @@ async fn clean_verified_with_excluded(
                                     Some(code) => {
                                         format!("Silme doğrulanamadı (post_delete_verify, os_error={code})")
                                     }
-                                    None => format!("Silme doğrulanamadı (post_delete_verify: {e})"),
+                                    None => {
+                                        format!("Silme doğrulanamadı (post_delete_verify: {e})")
+                                    }
                                 },
                                 _ => "Silme doğrulanamadı (post_delete_verify)".into(),
                             };
@@ -4866,7 +5286,9 @@ async fn clean_verified_with_excluded(
                             detail,
                         });
                     }
-                    Err(VerifiedDeleteError::Permanent(policy::PermanentRemoveError::HandleDelete(e))) => {
+                    Err(VerifiedDeleteError::Permanent(
+                        policy::PermanentRemoveError::HandleDelete(e),
+                    )) => {
                         let detail = match e.raw_os_error() {
                             Some(code @ (32 | 33)) => {
                                 retry |= req.schedule_locked_on_reboot;
@@ -4933,7 +5355,8 @@ async fn clean_verified_with_excluded(
                     item_id: item.id.clone(),
                     path: item.path.clone(),
                     status: LeftoverVerificationStatus::Kept,
-                    detail: "Geçerli bir işlem planı olmadan kayıt defteri yazması engellendi".into(),
+                    detail: "Geçerli bir işlem planı olmadan kayıt defteri yazması engellendi"
+                        .into(),
                 });
             }
             LeftoverCategory::ScheduledTask => {
@@ -4948,7 +5371,8 @@ async fn clean_verified_with_excluded(
                         .stderr(std::process::Stdio::null())
                         .kill_on_drop(true)
                         .creation_flags(CREATE_NO_WINDOW);
-                    if matches!(tokio::time::timeout(std::time::Duration::from_secs(10), cmd.status()).await, Ok(Ok(s)) if s.success()) {
+                    if matches!(tokio::time::timeout(std::time::Duration::from_secs(10), cmd.status()).await, Ok(Ok(s)) if s.success())
+                    {
                         deleted_count += 1;
                         verification.push(LeftoverVerificationItem {
                             item_id: item.id.clone(),
@@ -4980,7 +5404,9 @@ async fn clean_verified_with_excluded(
             LeftoverCategory::Service => {
                 let name = item.path.trim();
                 let valid = !name.is_empty()
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.');
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.');
                 if !valid {
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
@@ -5000,7 +5426,8 @@ async fn clean_verified_with_excluded(
                         .stderr(std::process::Stdio::null())
                         .kill_on_drop(true)
                         .creation_flags(CREATE_NO_WINDOW);
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(8), stop.status()).await;
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(8), stop.status())
+                        .await;
 
                     if job.cancelled() || !policy::unchanged(item, &job) {
                         failed_items.push(item.path.clone());
@@ -5018,7 +5445,8 @@ async fn clean_verified_with_excluded(
                         .stderr(std::process::Stdio::null())
                         .kill_on_drop(true)
                         .creation_flags(CREATE_NO_WINDOW);
-                    if matches!(tokio::time::timeout(std::time::Duration::from_secs(8), del.status()).await, Ok(Ok(s)) if s.success()) {
+                    if matches!(tokio::time::timeout(std::time::Duration::from_secs(8), del.status()).await, Ok(Ok(s)) if s.success())
+                    {
                         deleted_count += 1;
                         verification.push(LeftoverVerificationItem {
                             item_id: item.id.clone(),
@@ -5237,7 +5665,9 @@ pub async fn add_pending_scan(
         let same_id = existing.kind == entry.kind
             && existing.profile == entry.profile
             && existing.browser == entry.browser
-            && existing.install_location.eq_ignore_ascii_case(&entry.install_location)
+            && existing
+                .install_location
+                .eq_ignore_ascii_case(&entry.install_location)
             && !entry.program_id.trim().is_empty()
             && !existing.program_id.trim().is_empty()
             && existing
@@ -5294,8 +5724,14 @@ mod evidence_tests {
         assert_eq!(items.len(), 1);
         assert!(items[0].path.contains("unrelated-name"));
         assert!(!items[0].selected_by_default);
-        assert!(!owned_command(r#""C:\Other\run.exe" "C:\Apps\Widget\a.exe""#, r"c:\apps\widget"));
-        assert!(owned_command(r#""C:\Apps\Widget\bin\run.exe" /startup"#, r"c:\apps\widget"));
+        assert!(!owned_command(
+            r#""C:\Other\run.exe" "C:\Apps\Widget\a.exe""#,
+            r"c:\apps\widget"
+        ));
+        assert!(owned_command(
+            r#""C:\Apps\Widget\bin\run.exe" /startup"#,
+            r"c:\apps\widget"
+        ));
         Ok(())
     }
 }

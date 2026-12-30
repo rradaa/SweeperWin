@@ -140,11 +140,10 @@ async fn write_bytes_atomic(meta_path: &Path, bytes: &[u8]) -> Result<()> {
         tokio::fs::create_dir_all(parent).await?;
     }
     let meta_clone = meta_path.to_path_buf();
-    let (tmp_path, std_file) = tokio::task::spawn_blocking(move || {
-        create_exclusive_temp_file(&meta_clone, "tmp.json")
-    })
-    .await
-    .map_err(|e| SweeperError::Io(std::io::Error::other(e.to_string())))??;
+    let (tmp_path, std_file) =
+        tokio::task::spawn_blocking(move || create_exclusive_temp_file(&meta_clone, "tmp.json"))
+            .await
+            .map_err(|e| SweeperError::Io(std::io::Error::other(e.to_string())))??;
 
     let write_res = async {
         use tokio::io::AsyncWriteExt;
@@ -461,13 +460,20 @@ pub async fn list_backups(config: BackupConfig) -> BackupOverview {
         let Ok(rd) = std::fs::read_dir(&dir_for_plans) else {
             return out;
         };
-        let storage = crate::leftovers::registry::recovery::DiskBackupStorage::new(dir_for_plans.clone());
+        let storage =
+            crate::leftovers::registry::recovery::DiskBackupStorage::new(dir_for_plans.clone());
         let backend = crate::leftovers::registry::windows::WindowsRegistryBackend::new();
-        let reconciled = crate::leftovers::registry::recovery::reconcile_journal_with_live(&backend, &storage);
+        let reconciled =
+            crate::leftovers::registry::recovery::reconcile_journal_with_live(&backend, &storage);
         for entry in rd.flatten() {
             let fname = entry.file_name().to_string_lossy().into_owned();
-            if let Some(backup_id) = fname.strip_suffix(crate::leftovers::registry::recovery::BACKUP_FILE_EXT) {
-                if let Some(sum) = crate::leftovers::registry::recovery::summarize_backup_package(&dir_for_plans, backup_id) {
+            if let Some(backup_id) =
+                fname.strip_suffix(crate::leftovers::registry::recovery::BACKUP_FILE_EXT)
+            {
+                if let Some(sum) = crate::leftovers::registry::recovery::summarize_backup_package(
+                    &dir_for_plans,
+                    backup_id,
+                ) {
                     let has_ambiguous = reconciled.iter().any(|r| r.backup_id == sum.backup_id);
                     let recovery_state = if has_ambiguous {
                         "ambiguous".to_string()
@@ -707,8 +713,12 @@ pub fn classify_restore_point_output(
     let trimmed = combined.trim();
     let lower = trimmed.to_ascii_lowercase();
 
-    let has_warn_prefix = trimmed.lines().any(|l| l.trim_start().starts_with("SW_WARN:"));
-    let has_err_prefix = trimmed.lines().any(|l| l.trim_start().starts_with("SW_ERR:"));
+    let has_warn_prefix = trimmed
+        .lines()
+        .any(|l| l.trim_start().starts_with("SW_WARN:"));
+    let has_err_prefix = trimmed
+        .lines()
+        .any(|l| l.trim_start().starts_with("SW_ERR:"));
 
     let mentions_24h = lower.contains("1440")
         || lower.contains("systemrestorepointcreationfrequency")
@@ -758,7 +768,13 @@ pub fn classify_restore_point_output(
         };
     }
 
-    if mentions_24h || (exit_success && has_warn_prefix && !mentions_disabled && !mentions_shadow_storage && !mentions_elevation) {
+    if mentions_24h
+        || (exit_success
+            && has_warn_prefix
+            && !mentions_disabled
+            && !mentions_shadow_storage
+            && !mentions_elevation)
+    {
         return RestorePointOutcome {
             created: false,
             status: RestorePointStatus::Skipped24hLimit,
@@ -770,7 +786,8 @@ pub fn classify_restore_point_output(
         return RestorePointOutcome {
             created: false,
             status: RestorePointStatus::ElevationRequired,
-            message: "Sistem geri yükleme noktası oluşturmak için yönetici izni (UAC) gerekiyor.".into(),
+            message: "Sistem geri yükleme noktası oluşturmak için yönetici izni (UAC) gerekiyor."
+                .into(),
         };
     }
 
@@ -820,7 +837,8 @@ async fn create_system_restore_point_with_type(label: &str, rp_type: &str) -> Re
         let outcome = RestorePointOutcome {
             created: false,
             status: RestorePointStatus::SandboxSkipped,
-            message: "Sandbox modunda Windows sistem geri yükleme noktası oluşturma atlandı.".into(),
+            message: "Sandbox modunda Windows sistem geri yükleme noktası oluşturma atlandı."
+                .into(),
         };
         log_local_error(
             "backup.restore_point",
@@ -894,7 +912,9 @@ async fn create_system_restore_point_with_type(label: &str, rp_type: &str) -> Re
         .kill_on_drop(true)
         .creation_flags(CREATE_NO_WINDOW);
 
-        let outcome = match tokio::time::timeout(std::time::Duration::from_secs(20), rcmd.output()).await {
+        let outcome = match tokio::time::timeout(std::time::Duration::from_secs(20), rcmd.output())
+            .await
+        {
             Ok(Ok(out)) => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let stderr = String::from_utf8_lossy(&out.stderr);
@@ -922,7 +942,8 @@ async fn create_system_restore_point_with_type(label: &str, rp_type: &str) -> Re
         RestorePointOutcome {
             created: false,
             status: RestorePointStatus::SandboxSkipped,
-            message: "Sandbox modunda Windows sistem geri yükleme noktası oluşturma atlandı.".into(),
+            message: "Sandbox modunda Windows sistem geri yükleme noktası oluşturma atlandı."
+                .into(),
         }
     }
 }
@@ -1111,7 +1132,11 @@ pub fn normalize_reg_exe_key(raw: &str) -> Option<String> {
     {
         return None;
     }
-    let key_part = trimmed.split_once("::").map(|(k, _)| k).unwrap_or(trimmed).trim();
+    let key_part = trimmed
+        .split_once("::")
+        .map(|(k, _)| k)
+        .unwrap_or(trimmed)
+        .trim();
     if key_part.is_empty() {
         return None;
     }
@@ -1130,17 +1155,20 @@ pub fn normalize_reg_exe_key(raw: &str) -> Option<String> {
         return None;
     };
     let clean = normalized.trim_end_matches('\\');
-    if clean.eq_ignore_ascii_case("HKCU") || clean.eq_ignore_ascii_case("HKLM") || !clean.contains('\\') {
+    if clean.eq_ignore_ascii_case("HKCU")
+        || clean.eq_ignore_ascii_case("HKLM")
+        || !clean.contains('\\')
+    {
         return None;
     }
     Some(clean.to_string())
 }
 
 #[cfg(windows)]
-fn resolve_winreg_root_and_subkey(key: &str) -> Option<(winreg::HKEY, &'static str, u32, String, String)> {
-    use winreg::enums::{
-        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
-    };
+fn resolve_winreg_root_and_subkey(
+    key: &str,
+) -> Option<(winreg::HKEY, &'static str, u32, String, String)> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
 
     let upper = key.to_ascii_uppercase();
     let (hkey, hive_name, rest) = if upper.starts_with(r"HKCU\") {
@@ -1529,15 +1557,14 @@ async fn run_elevated_reg_import(target_path: &Path) -> Result<()> {
         target_path.to_string_lossy().into_owned(),
     ];
 
-    let res = tokio::task::spawn_blocking(move || {
-        run_elevated_process(&reg_exe, &args, None, 45_000)
-    })
-    .await
-    .map_err(|e| {
-        SweeperError::CommandFailed(format!(
-            "Yükseltilmiş kayıt defteri geri yükleme görevi başarısız oldu: {e}"
-        ))
-    })?;
+    let res =
+        tokio::task::spawn_blocking(move || run_elevated_process(&reg_exe, &args, None, 45_000))
+            .await
+            .map_err(|e| {
+                SweeperError::CommandFailed(format!(
+                    "Yükseltilmiş kayıt defteri geri yükleme görevi başarısız oldu: {e}"
+                ))
+            })?;
 
     match res {
         Ok(0) => Ok(()),
@@ -1717,12 +1744,8 @@ mod tests {
         assert!(!shadow.created);
         assert_eq!(shadow.status, RestorePointStatus::InsufficientShadowStorage);
 
-        let elev = classify_restore_point_output(
-            false,
-            false,
-            "SW_ERR:0x80070005:Access is denied",
-            "",
-        );
+        let elev =
+            classify_restore_point_output(false, false, "SW_ERR:0x80070005:Access is denied", "");
         assert!(!elev.created);
         assert_eq!(elev.status, RestorePointStatus::ElevationRequired);
 
@@ -1730,7 +1753,8 @@ mod tests {
         assert!(!to.created);
         assert_eq!(to.status, RestorePointStatus::Timeout);
 
-        let fail = classify_restore_point_output(false, false, "SW_ERR:0x80004005:Unknown failure", "");
+        let fail =
+            classify_restore_point_output(false, false, "SW_ERR:0x80004005:Unknown failure", "");
         assert!(!fail.created);
         assert_eq!(fail.status, RestorePointStatus::Failed);
     }

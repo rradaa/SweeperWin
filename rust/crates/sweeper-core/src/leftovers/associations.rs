@@ -36,7 +36,12 @@ pub(super) fn scan_associations(
 
         let exe_set: HashSet<String> = executables
             .iter()
-            .map(|e| e.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase())
+            .map(|e| {
+                e.trim()
+                    .trim_matches('"')
+                    .replace('/', "\\")
+                    .to_ascii_lowercase()
+            })
             .filter(|e| !e.is_empty())
             .collect();
         if exe_set.is_empty() {
@@ -150,13 +155,15 @@ pub(super) fn scan_associations(
                         {
                             continue;
                         }
-                        let cycle_key = format!("{hive:?}|{view:?}|{}", prog_id_clean.to_ascii_lowercase());
+                        let cycle_key =
+                            format!("{hive:?}|{view:?}|{}", prog_id_clean.to_ascii_lowercase());
                         if !visited_prog_ids.insert(cycle_key) {
                             continue;
                         }
 
                         // Resolve Software\Classes\<ProgID>\shell\open\command (check matching view, then HKCU fallback)
-                        let cmd_sub = format!(r"Software\Classes\{prog_id_clean}\shell\open\command");
+                        let cmd_sub =
+                            format!(r"Software\Classes\{prog_id_clean}\shell\open\command");
                         let cmd_opt = root
                             .open_subkey_with_flags(&cmd_sub, flags)
                             .ok()
@@ -174,7 +181,8 @@ pub(super) fn scan_associations(
                         let Some(raw_cmd) = cmd_opt else {
                             continue;
                         };
-                        let Some((exe, _)) = crate::security::parse_direct_exe_command(&raw_cmd) else {
+                        let Some((exe, _)) = crate::security::parse_direct_exe_command(&raw_cmd)
+                        else {
                             continue;
                         };
                         if crate::programs::is_shared_launcher_or_host(&exe) {
@@ -205,9 +213,11 @@ pub(super) fn scan_associations(
                             score: 65,
                             selected_by_default: false,
                             reason: format!("Dosya/URL ilişkilendirmesi ({ext_or_proto})"),
-                            match_detail: format!("Doğrulanmış ilişkilendirme zinciri ({prog_id_clean})"),
+                            match_detail: format!(
+                                "Doğrulanmış ilişkilendirme zinciri ({prog_id_clean})"
+                            ),
                             risk_flags: vec!["Yalnızca rapor • kayıt ağacı silinmez".into()],
-                        registry: None,
+                            registry: None,
                         });
                     }
                 }

@@ -269,7 +269,11 @@ fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
             lp_name: *const u16,
         ) -> *mut c_void;
         fn GetLastError() -> u32;
-        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut c_void;
         fn QueryFullProcessImageNameW(
             h_process: *mut c_void,
             dw_flags: u32,
@@ -407,13 +411,16 @@ fn persist_main_window_bounds_sync(app: &tauri::AppHandle) {
             return;
         }
         if maximized {
-            let prev = cur.window_bounds.clone().unwrap_or(sweeper_core::settings::WindowBounds {
-                x: 100,
-                y: 100,
-                width: 1280,
-                height: 820,
-                maximized: true,
-            });
+            let prev = cur
+                .window_bounds
+                .clone()
+                .unwrap_or(sweeper_core::settings::WindowBounds {
+                    x: 100,
+                    y: 100,
+                    width: 1280,
+                    height: 820,
+                    maximized: true,
+                });
             cur.window_bounds = Some(sweeper_core::settings::WindowBounds {
                 maximized: true,
                 ..prev
@@ -468,7 +475,14 @@ fn confirm_quit_during_active_op() -> bool {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    unsafe { MessageBoxW(std::ptr::null_mut(), text_w.as_ptr(), cap_w.as_ptr(), MB_YESNO | MB_ICONWARNING) == IDYES }
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text_w.as_ptr(),
+            cap_w.as_ptr(),
+            MB_YESNO | MB_ICONWARNING,
+        ) == IDYES
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -532,7 +546,8 @@ fn main() -> anyhow::Result<()> {
             let _ = app_handle_slot.set(app.handle().clone());
             let open_item = MenuItem::with_id(app, "open", "SweeperWin'i Aç", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItem::with_id(app, "quit", "SweeperWin'den Çık", true, None::<&str>)?;
+            let quit_item =
+                MenuItem::with_id(app, "quit", "SweeperWin'den Çık", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_item, &sep, &quit_item])?;
 
             let quitting_tray = Arc::clone(&is_quitting_setup);
@@ -617,7 +632,8 @@ fn main() -> anyhow::Result<()> {
                                 let horiz_overlap = wx2.min(mx2).saturating_sub(wx.max(mx1));
                                 let title_top = wy.max(my1);
                                 let title_bot = wy.saturating_add(40).min(my2);
-                                let title_visible = wy >= my1 && title_bot.saturating_sub(title_top) >= 40;
+                                let title_visible =
+                                    wy >= my1 && title_bot.saturating_sub(title_top) >= 40;
                                 if horiz_overlap >= 120 && title_visible {
                                     intersects_monitor = true;
                                     break;
@@ -628,8 +644,10 @@ fn main() -> anyhow::Result<()> {
                                 let wa = monitors[0].work_area();
                                 ww = ww.min(wa.size.width.max(960));
                                 wh = wh.min(wa.size.height.max(640));
-                                wx = wa.position.x + ((wa.size.width.saturating_sub(ww)) / 2) as i32;
-                                wy = wa.position.y + ((wa.size.height.saturating_sub(wh)) / 2) as i32;
+                                wx =
+                                    wa.position.x + ((wa.size.width.saturating_sub(ww)) / 2) as i32;
+                                wy = wa.position.y
+                                    + ((wa.size.height.saturating_sub(wh)) / 2) as i32;
                             }
                         }
                     }
@@ -695,13 +713,15 @@ fn main() -> anyhow::Result<()> {
                                 if !cur.remember_window_bounds {
                                     return;
                                 }
-                                let prev = cur.window_bounds.clone().unwrap_or(sweeper_core::settings::WindowBounds {
-                                    x: 100,
-                                    y: 100,
-                                    width: 1280,
-                                    height: 820,
-                                    maximized: true,
-                                });
+                                let prev = cur.window_bounds.clone().unwrap_or(
+                                    sweeper_core::settings::WindowBounds {
+                                        x: 100,
+                                        y: 100,
+                                        width: 1280,
+                                        height: 820,
+                                        maximized: true,
+                                    },
+                                );
                                 cur.window_bounds = Some(sweeper_core::settings::WindowBounds {
                                     maximized: true,
                                     ..prev
@@ -718,13 +738,14 @@ fn main() -> anyhow::Result<()> {
                                     if !cur.remember_window_bounds {
                                         return;
                                     }
-                                    cur.window_bounds = Some(sweeper_core::settings::WindowBounds {
-                                        x,
-                                        y,
-                                        width,
-                                        height,
-                                        maximized: false,
-                                    });
+                                    cur.window_bounds =
+                                        Some(sweeper_core::settings::WindowBounds {
+                                            x,
+                                            y,
+                                            width,
+                                            height,
+                                            maximized: false,
+                                        });
                                 })
                                 .await;
                             });

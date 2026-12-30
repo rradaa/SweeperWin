@@ -291,6 +291,9 @@ fn scan_json_produces_valid_json() {
     let parsed: serde_json::Value =
         serde_json::from_str(&stdout).expect("--scan-json must output valid JSON");
     assert!(parsed.get("scanId").is_some());
-    assert!(parsed.get("categories").and_then(|v| v.as_array()).is_some());
+    assert!(parsed
+        .get("categories")
+        .and_then(|v| v.as_array())
+        .is_some());
     assert!(parsed.get("totalBytes").is_some());
 }

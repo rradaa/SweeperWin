@@ -20,7 +20,9 @@ use crate::security::{
     active_critical_ops_count, constant_time_token_match, is_valid_github_segment,
     resolve_confined_path, sanitize_github_release_url, sanitize_single_file_name,
 };
-use crate::store::{AppStore, UpdaterPatch, APP_VERSION, OFFICIAL_GITHUB_OWNER, OFFICIAL_GITHUB_REPO};
+use crate::store::{
+    AppStore, UpdaterPatch, APP_VERSION, OFFICIAL_GITHUB_OWNER, OFFICIAL_GITHUB_REPO,
+};
 use crate::types::{
     EnvironmentMode, UpdateAssetInfo, UpdateCheckResult, UpdateCheckStatus, UpdateInstallPhase,
     UpdateInstallStatus,
@@ -89,9 +91,7 @@ pub fn decode_sha256sums_bytes(bytes: &[u8]) -> Result<String> {
     }
     std::str::from_utf8(bytes)
         .map(|s| s.trim_start_matches('\u{FEFF}').to_string())
-        .map_err(|_| {
-            SweeperError::SecurityViolation("SHA256SUMS.txt geçerli UTF-8 değil.".into())
-        })
+        .map_err(|_| SweeperError::SecurityViolation("SHA256SUMS.txt geçerli UTF-8 değil.".into()))
 }
 
 /// Extracts the expected lowercase 64-char SHA-256 hex digest for `asset_name` from a
@@ -167,9 +167,7 @@ pub fn format_github_rate_limit_message(
         return None;
     }
 
-    let exhausted = rate_remaining
-        .map(|v| v.trim() == "0")
-        .unwrap_or(false)
+    let exhausted = rate_remaining.map(|v| v.trim() == "0").unwrap_or(false)
         || status_code == 429
         || retry_after_secs.is_some();
 
@@ -262,7 +260,9 @@ pub fn detect_current_installer_scope() -> InstallerScope {
                     .trim_end_matches(['\\', '/'])
                     .to_ascii_lowercase();
 
-                use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+                use winreg::enums::{
+                    HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+                };
                 use winreg::RegKey;
 
                 let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -447,7 +447,9 @@ async fn prepare_secure_updates_dir() -> Result<PathBuf> {
             Ok(updates_dir)
         })
         .await
-        .map_err(|e| SweeperError::UpdateFailed(format!("Güncelleme dizini hazırlanamadı: {e}")))?;
+        .map_err(|e| {
+            SweeperError::UpdateFailed(format!("Güncelleme dizini hazırlanamadı: {e}"))
+        })?;
     }
 
     tokio::task::spawn_blocking(move || {
@@ -455,15 +457,13 @@ async fn prepare_secure_updates_dir() -> Result<PathBuf> {
         let updates_dir = get_persistent_data_dir().join("updates");
         if has_reparse_ancestor_or_file(&updates_dir) || is_path_reparse_or_offline(&updates_dir) {
             return Err(SweeperError::SecurityViolation(
-                "Güncelleme dizininde sembolik bağlantı veya reparse noktası tespit edildi."
-                    .into(),
+                "Güncelleme dizininde sembolik bağlantı veya reparse noktası tespit edildi.".into(),
             ));
         }
         std::fs::create_dir_all(&updates_dir)?;
         if has_reparse_ancestor_or_file(&updates_dir) || is_path_reparse_or_offline(&updates_dir) {
             return Err(SweeperError::SecurityViolation(
-                "Güncelleme dizini oluşturulduktan sonra reparse noktası tespit edildi."
-                    .into(),
+                "Güncelleme dizini oluşturulduktan sonra reparse noktası tespit edildi.".into(),
             ));
         }
         Ok(updates_dir)
@@ -1022,10 +1022,9 @@ impl UpdaterService {
                     .headers()
                     .get("retry-after")
                     .and_then(|v| v.to_str().ok());
-                let msg = format_github_rate_limit_message(code, rem, reset, retry)
-                    .unwrap_or_else(|| {
-                        format!("Güncelleme indirmesi başarısız oldu (HTTP {code}).")
-                    });
+                let msg = format_github_rate_limit_message(code, rem, reset, retry).unwrap_or_else(
+                    || format!("Güncelleme indirmesi başarısız oldu (HTTP {code})."),
+                );
                 return Err(SweeperError::UpdateFailed(msg));
             }
             return Ok(res);
@@ -1089,10 +1088,9 @@ impl UpdaterService {
                         Some(if check.status == UpdateCheckStatus::UpToDate {
                             "Uygulama zaten en güncel sürümde.".into()
                         } else {
-                            check
-                                .error_message
-                                .clone()
-                                .unwrap_or_else(|| "Kurulabilecek daha yeni bir sürüm bulunamadı.".into())
+                            check.error_message.clone().unwrap_or_else(|| {
+                                "Kurulabilecek daha yeni bir sürüm bulunamadı.".into()
+                            })
                         })
                     };
                 })
@@ -1211,7 +1209,9 @@ impl UpdaterService {
             }
             let sums_text = decode_sha256sums_bytes(&sums_bytes)?;
 
-            let res = self.fetch_verified_github_asset(&asset.download_url).await?;
+            let res = self
+                .fetch_verified_github_asset(&asset.download_url)
+                .await?;
             let cl_opt = res.content_length();
             if let Some(cl) = cl_opt {
                 if cl > 0 && asset.size_bytes > 0 && cl != asset.size_bytes {
@@ -1232,7 +1232,9 @@ impl UpdaterService {
                 create_exclusive_temp_file(&dest_clone, "part")
             })
             .await
-            .map_err(|e| SweeperError::UpdateFailed(format!("Geçici dosya oluşturulamadı: {e}")))??;
+            .map_err(|e| {
+                SweeperError::UpdateFailed(format!("Geçici dosya oluşturulamadı: {e}"))
+            })??;
             if let Ok(mut slot) = temp_slot_inner.lock() {
                 *slot = Some(temp_path.clone());
             }
@@ -1261,7 +1263,9 @@ impl UpdaterService {
                 } else {
                     50
                 };
-                if pct != last_reported_pct || last_reported_at.elapsed() >= Duration::from_millis(150) {
+                if pct != last_reported_pct
+                    || last_reported_at.elapsed() >= Duration::from_millis(150)
+                {
                     last_reported_pct = pct;
                     last_reported_at = std::time::Instant::now();
                     self.update_status_in_place(|s| {
@@ -1342,7 +1346,8 @@ impl UpdaterService {
                 s.sha256 = Some(sha256.clone());
                 s.saved_file_name = Some(safe_name.clone());
                 s.progress_percent = 98;
-                s.message = Some("Kurulum başlatılıyor ve otomatik yeniden açılış hazırlanıyor...".into());
+                s.message =
+                    Some("Kurulum başlatılıyor ve otomatik yeniden açılış hazırlanıyor...".into());
             })
             .await;
 
@@ -1367,9 +1372,7 @@ impl UpdaterService {
                 )
             })
             .await
-            .map_err(|e| {
-                SweeperError::UpdateFailed(format!("Kurulum dosyası doğrulanamadı: {e}"))
-            });
+            .map_err(|e| SweeperError::UpdateFailed(format!("Kurulum dosyası doğrulanamadı: {e}")));
 
             let locked_handle = match locked_handle_res {
                 Ok(Ok(handle)) => handle,

@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, SweeperError};
 use crate::sandbox::{get_shred_queue_directory, sandbox_root, to_windows_display_path};
 use crate::scanner::{short_sha256_id, UserApprovedFiles};
-use crate::security::{assert_safe_regular_file, is_path_confined, normalize_lexical, resolve_confined_path};
+use crate::security::{
+    assert_safe_regular_file, is_path_confined, normalize_lexical, resolve_confined_path,
+};
 use crate::types::{
     EnvironmentMode, ShredAlgorithm, ShredFileResult, ShredJobResult, ShredPassRecord,
     ShredQueueItem, ShredSource,
@@ -146,8 +148,7 @@ fn check_writable_volume(abs_path: &Path) -> Result<()> {
         const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
 
         let clean = crate::security::strip_windows_verbatim_prefix(abs_path);
-        let effective =
-            crate::windows_system::resolve_subst_path(&clean).unwrap_or(clean);
+        let effective = crate::windows_system::resolve_subst_path(&clean).unwrap_or(clean);
         let mut path_w: Vec<u16> = effective.as_os_str().encode_wide().collect();
         path_w.push(0);
         let mut vol_buf = [0u16; 260];
@@ -804,7 +805,8 @@ pub async fn shred_directory_secure_cancellable(
     .unwrap_or_default();
 
     let mut owned_buf = Vec::new();
-    let desired_chunk = ((chunk_size_kb as usize).max(32) * 32 * 1024).clamp(1024 * 1024, 4 * 1024 * 1024);
+    let desired_chunk =
+        ((chunk_size_kb as usize).max(32) * 32 * 1024).clamp(1024 * 1024, 4 * 1024 * 1024);
     let buf_ref: &mut Vec<u8> = match shared_buffer {
         Some(b) => b,
         None => {
@@ -877,8 +879,8 @@ pub async fn shred_directory_secure_cancellable(
             .unwrap_or_else(|| sub_dir.clone());
         let fs_sub = to_fs_path(&sub_dir);
         let fs_obf = to_fs_path(&obf_path);
-        let renamed = obf_path != sub_dir
-            && rename_atomic_windows_safe(&fs_sub, &fs_obf).await.is_ok();
+        let renamed =
+            obf_path != sub_dir && rename_atomic_windows_safe(&fs_sub, &fs_obf).await.is_ok();
         let target_to_rm = if renamed { &fs_obf } else { &fs_sub };
         if tokio::fs::remove_dir(target_to_rm).await.is_err() {
             clear_read_only_if_needed(target_to_rm).await;
@@ -1300,8 +1302,7 @@ pub async fn execute_shred_batch_cancellable(
 ) -> ShredJobResult {
     let start_instant = Instant::now();
     let chunk_kb = chunk_size_kb.clamp(32, 128);
-    let desired_buf_bytes =
-        ((chunk_kb as usize) * 32 * 1024).clamp(1024 * 1024, 4 * 1024 * 1024);
+    let desired_buf_bytes = ((chunk_kb as usize) * 32 * 1024).clamp(1024 * 1024, 4 * 1024 * 1024);
     let mut shared_buffer = vec![0u8; desired_buf_bytes];
 
     let env_mode = get_environment_mode();
@@ -1328,30 +1329,31 @@ pub async fn execute_shred_batch_cancellable(
         if !seen.insert(dedupe_key) {
             continue;
         }
-        let (confining_root, abs_path) = match crate::scanner::resolve_approved_target_path_with_roots(
-            rel_path,
-            approved_files,
-            allowed_roots.as_deref(),
-        ) {
-            Ok(pair) => pair,
-            Err(err) => {
-                results.push(ShredFileResult {
-                    file_name: Path::new(rel_path)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(rel_path)
-                        .to_string(),
-                    display_path: to_windows_display_path(rel_path),
-                    size_bytes: 0,
-                    algorithm,
-                    passes: Vec::new(),
-                    obfuscated_name: String::new(),
-                    success: false,
-                    error: Some(err.to_string()),
-                });
-                continue;
-            }
-        };
+        let (confining_root, abs_path) =
+            match crate::scanner::resolve_approved_target_path_with_roots(
+                rel_path,
+                approved_files,
+                allowed_roots.as_deref(),
+            ) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    results.push(ShredFileResult {
+                        file_name: Path::new(rel_path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(rel_path)
+                            .to_string(),
+                        display_path: to_windows_display_path(rel_path),
+                        size_bytes: 0,
+                        algorithm,
+                        passes: Vec::new(),
+                        obfuscated_name: String::new(),
+                        success: false,
+                        error: Some(err.to_string()),
+                    });
+                    continue;
+                }
+            };
 
         let fs_abs = to_fs_path(&abs_path);
         let is_dir = tokio::fs::symlink_metadata(&fs_abs)
@@ -1424,6 +1426,12 @@ pub async fn execute_shred_batch(
     chunk_size_kb: u16,
     approved_files: &UserApprovedFiles,
 ) -> ShredJobResult {
-    execute_shred_batch_cancellable(relative_paths, algorithm, chunk_size_kb, approved_files, None)
-        .await
+    execute_shred_batch_cancellable(
+        relative_paths,
+        algorithm,
+        chunk_size_kb,
+        approved_files,
+        None,
+    )
+    .await
 }

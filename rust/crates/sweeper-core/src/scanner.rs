@@ -14,8 +14,8 @@ use tokio::task::JoinSet;
 
 use crate::error::{Result, SweeperError};
 use crate::sandbox::{
-    get_allowed_operation_roots, get_target_directory_paths, sandbox_root,
-    to_windows_display_path, SCAN_TARGETS,
+    get_allowed_operation_roots, get_target_directory_paths, sandbox_root, to_windows_display_path,
+    SCAN_TARGETS,
 };
 use crate::security::{
     assert_safe_junk_target_file, assert_safe_regular_file, find_confining_root, is_path_confined,
@@ -205,7 +205,10 @@ pub(crate) fn browser_cache_entry(root: &Path, path: &Path) -> bool {
     }
 }
 
-fn scan_directory_stream_sync(params: SyncScanParams<'_>, cancel: &AtomicBool) -> DirectoryScanStats {
+fn scan_directory_stream_sync(
+    params: SyncScanParams<'_>,
+    cancel: &AtomicBool,
+) -> DirectoryScanStats {
     let SyncScanParams {
         root_dir,
         base_root_for_relative,
@@ -218,8 +221,8 @@ fn scan_directory_stream_sync(params: SyncScanParams<'_>, cancel: &AtomicBool) -
     let mut stats = DirectoryScanStats::default();
     let ext_list: Option<&[String]> = extensions.filter(|exts| !exts.is_empty());
 
-    let browser_cache = category_id == JunkCategoryId::BrowserCache
-        && base_root_for_relative.is_none();
+    let browser_cache =
+        category_id == JunkCategoryId::BrowserCache && base_root_for_relative.is_none();
     if browser_cache && crate::windows_system::has_reparse_ancestor_or_file(root_dir) {
         stats.skipped_count += 1;
         return stats;
@@ -279,7 +282,8 @@ fn scan_directory_stream_sync(params: SyncScanParams<'_>, cancel: &AtomicBool) -
 
             let full_path = crate::security::strip_windows_verbatim_prefix(&entry.path());
             let full_str = full_path.to_string_lossy();
-            if (browser_cache && (!file_type.is_file() || !browser_cache_entry(root_dir, &full_path)))
+            if (browser_cache
+                && (!file_type.is_file() || !browser_cache_entry(root_dir, &full_path)))
                 || is_protected_browser_data_path(&full_str)
             {
                 stats.skipped_count += 1;
@@ -515,13 +519,13 @@ pub async fn run_deep_scan_cancellable(
         join_set.spawn(async move {
             let _permit = sem.acquire_owned().await;
             let dir_paths = get_target_directory_paths(target);
-            let effective_exts =
-                if env_mode == EnvironmentMode::WindowsNative && target.allow_extensionless_in_native
-                {
-                    None
-                } else {
-                    Some(target.extensions)
-                };
+            let effective_exts = if env_mode == EnvironmentMode::WindowsNative
+                && target.allow_extensionless_in_native
+            {
+                None
+            } else {
+                Some(target.extensions)
+            };
 
             let mut cat_file_count = 0usize;
             let mut cat_total_bytes = 0u64;
@@ -676,12 +680,9 @@ pub fn resolve_approved_target_path_with_roots(
             return Ok((root.to_path_buf(), resolved));
         }
         if approved_files.is_approved(&resolved) {
-            let parent = resolved
-                .parent()
-                .map(Path::to_path_buf)
-                .ok_or_else(|| {
-                    SweeperError::SecurityViolation("Target path has no parent directory.".into())
-                })?;
+            let parent = resolved.parent().map(Path::to_path_buf).ok_or_else(|| {
+                SweeperError::SecurityViolation("Target path has no parent directory.".into())
+            })?;
             return Ok((parent, resolved));
         }
         return Err(SweeperError::SecurityViolation(
@@ -797,9 +798,8 @@ fn is_recycle_bin_supported_for_batch_path(
     let mut path_w: Vec<u16> = effective.as_os_str().encode_wide().collect();
     path_w.push(0);
     let mut vol_buf = [0u16; 260];
-    let ok_vol = unsafe {
-        GetVolumePathNameW(path_w.as_ptr(), vol_buf.as_mut_ptr(), vol_buf.len() as u32)
-    };
+    let ok_vol =
+        unsafe { GetVolumePathNameW(path_w.as_ptr(), vol_buf.as_mut_ptr(), vol_buf.len() as u32) };
     let vol_root = if ok_vol != 0 {
         let end = vol_buf.iter().position(|&c| c == 0).unwrap_or(0);
         if end > 0 {

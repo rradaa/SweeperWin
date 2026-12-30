@@ -13,11 +13,7 @@ use crate::windows_system::{
     resolve_system32_binary, run_elevated_process, ElevatedLaunchError,
 };
 
-pub const ALLOWED_BRIDGE_EXECUTABLES: &[&str] = &[
-    "powershell.exe",
-    "reg.exe",
-    "taskkill.exe",
-];
+pub const ALLOWED_BRIDGE_EXECUTABLES: &[&str] = &["powershell.exe", "reg.exe", "taskkill.exe"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,7 +51,9 @@ pub fn is_allowed_bridge_executable(executable: &str) -> bool {
     ALLOWED_BRIDGE_EXECUTABLES.contains(&lower.as_str())
 }
 
-pub async fn exec_allowlisted_command(descriptor: CommandDescriptor) -> Result<CommandExecutionOutput> {
+pub async fn exec_allowlisted_command(
+    descriptor: CommandDescriptor,
+) -> Result<CommandExecutionOutput> {
     if !cfg!(windows) {
         return Err(SweeperError::InvalidInput(
             "Yerel Windows sistem köprüsü yalnızca Windows üzerinde kullanılabilir.".into(),
@@ -154,10 +152,7 @@ pub async fn exec_allowlisted_command(descriptor: CommandDescriptor) -> Result<C
 
 pub fn validate_bridge_path(target_path: &str) -> Result<&str> {
     let trimmed = target_path.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('\0')
-        || trimmed.chars().any(|c| c.is_control())
-    {
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
         return Err(SweeperError::InvalidInput("Geçersiz dosya yolu.".into()));
     }
 
@@ -214,7 +209,9 @@ mod tests {
         assert!(is_allowed_bridge_executable(" taskkill.exe "));
 
         assert!(!is_allowed_bridge_executable(r"C:\Temp\powershell.exe"));
-        assert!(!is_allowed_bridge_executable(r"C:\Windows\System32\powershell.exe"));
+        assert!(!is_allowed_bridge_executable(
+            r"C:\Windows\System32\powershell.exe"
+        ));
         assert!(!is_allowed_bridge_executable("./reg.exe"));
         assert!(!is_allowed_bridge_executable("../taskkill.exe"));
         assert!(!is_allowed_bridge_executable("cmd.exe"));

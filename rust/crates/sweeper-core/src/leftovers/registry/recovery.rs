@@ -144,7 +144,8 @@ fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, RegistryError> {
     if ok == 0 || output.pbData.is_null() {
         return Err(RegistryError::Io(None, "DPAPI protect failed".to_string()));
     }
-    let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    let bytes =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
     unsafe {
         LocalFree(output.pbData.cast());
     }
@@ -176,9 +177,12 @@ fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, RegistryError> {
         )
     };
     if ok == 0 || output.pbData.is_null() {
-        return Err(RegistryError::CorruptData("DPAPI unprotect failed".to_string()));
+        return Err(RegistryError::CorruptData(
+            "DPAPI unprotect failed".to_string(),
+        ));
     }
-    let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    let bytes =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
     unsafe {
         LocalFree(output.pbData.cast());
     }
@@ -271,8 +275,8 @@ fn random_backup_id() -> String {
 }
 
 fn compute_package_digest(entries: &[BackupEntry]) -> Result<[u8; 32], RegistryError> {
-    let bytes = serde_json::to_vec(entries)
-        .map_err(|e| RegistryError::CorruptData(e.to_string()))?;
+    let bytes =
+        serde_json::to_vec(entries).map_err(|e| RegistryError::CorruptData(e.to_string()))?;
     Ok(Sha256::digest(&bytes).into())
 }
 
@@ -300,14 +304,14 @@ pub fn create_and_verify_backup_package(
         entries: entries.to_vec(),
         package_digest,
     };
-    let serialized = serde_json::to_vec(&pkg)
-        .map_err(|e| RegistryError::CorruptData(e.to_string()))?;
+    let serialized =
+        serde_json::to_vec(&pkg).map_err(|e| RegistryError::CorruptData(e.to_string()))?;
     storage.write_package(&backup_id, &serialized)?;
 
     // Mandatory re-open, decrypt, parse, count and digest verification pass.
     let reread = storage.read_package(&backup_id)?;
-    let verified: BackupPackage = serde_json::from_slice(&reread)
-        .map_err(|e| RegistryError::CorruptData(e.to_string()))?;
+    let verified: BackupPackage =
+        serde_json::from_slice(&reread).map_err(|e| RegistryError::CorruptData(e.to_string()))?;
     if verified.version != BACKUP_PACKAGE_VERSION
         || verified.backup_id != backup_id
         || verified.entries.len() != entries.len()
@@ -325,8 +329,8 @@ pub fn append_journal_entry(
     storage: &dyn BackupStorage,
     entry: &JournalEntry,
 ) -> Result<(), RegistryError> {
-    let line = serde_json::to_string(entry)
-        .map_err(|e| RegistryError::CorruptData(e.to_string()))?;
+    let line =
+        serde_json::to_string(entry).map_err(|e| RegistryError::CorruptData(e.to_string()))?;
     storage.append_journal(&line)
 }
 
@@ -350,7 +354,9 @@ pub fn find_unresolved_intents(storage: &dyn BackupStorage) -> Vec<JournalEntry>
     }
     entries
         .into_iter()
-        .filter(|e| e.status == "intent" && !resolved.contains(&(e.backup_id.clone(), e.item_id.clone())))
+        .filter(|e| {
+            e.status == "intent" && !resolved.contains(&(e.backup_id.clone(), e.item_id.clone()))
+        })
         .collect()
 }
 
@@ -391,12 +397,13 @@ pub fn reconcile_journal_with_live(
                     }
                 })
             }) {
-            Some(BackupEntry::Value { key, value, .. }) => match backend.read_value(&key, &value.name)
-            {
-                Err(RegistryError::NotFound) => ReconciledLiveState::RemovedInLive,
-                Ok(_) => ReconciledLiveState::StillPresentInLive,
-                Err(_) => ReconciledLiveState::AmbiguousError,
-            },
+            Some(BackupEntry::Value { key, value, .. }) => {
+                match backend.read_value(&key, &value.name) {
+                    Err(RegistryError::NotFound) => ReconciledLiveState::RemovedInLive,
+                    Ok(_) => ReconciledLiveState::StillPresentInLive,
+                    Err(_) => ReconciledLiveState::AmbiguousError,
+                }
+            }
             Some(BackupEntry::Tree { key, .. }) => match backend.key_exists(&key) {
                 Ok(false) => ReconciledLiveState::RemovedInLive,
                 Ok(true) => ReconciledLiveState::StillPresentInLive,
@@ -415,7 +422,10 @@ pub fn reconcile_journal_with_live(
 }
 
 /// Summarizes a `.swregplan` file for Backup Center listing.
-pub fn summarize_backup_package(backups_dir: &Path, backup_id: &str) -> Option<BackupPackageSummary> {
+pub fn summarize_backup_package(
+    backups_dir: &Path,
+    backup_id: &str,
+) -> Option<BackupPackageSummary> {
     let storage = DiskBackupStorage::new(backups_dir.to_path_buf());
     let path = storage.package_path(backup_id).ok()?;
     let size_bytes = std::fs::metadata(&path).ok()?.len();
@@ -430,7 +440,9 @@ pub fn summarize_backup_package(backups_dir: &Path, backup_id: &str) -> Option<B
     let mut ambiguous_count = 0usize;
     for entry in &pkg.entries {
         let iid = match entry {
-            BackupEntry::Value { item_id, .. } | BackupEntry::Tree { item_id, .. } => item_id.as_str(),
+            BackupEntry::Value { item_id, .. } | BackupEntry::Tree { item_id, .. } => {
+                item_id.as_str()
+            }
         };
         let latest = journal
             .iter()
@@ -468,7 +480,12 @@ pub fn summarize_backup_package(backups_dir: &Path, backup_id: &str) -> Option<B
                 format!("{} :: {vn}", key.display_path())
             }
             BackupEntry::Tree { key, manifest, .. } => {
-                format!("{} ({} anahtar, {} değer)", key.display_path(), manifest.key_count, manifest.value_count)
+                format!(
+                    "{} ({} anahtar, {} değer)",
+                    key.display_path(),
+                    manifest.key_count,
+                    manifest.value_count
+                )
             }
         })
         .collect();
@@ -604,8 +621,12 @@ pub fn restore_registry_backup_checked(
             .iter()
             .map(|e| {
                 let (item_id, op) = match e {
-                    BackupEntry::Value { item_id, .. } => (item_id.clone(), RegistryOperation::DeleteValue),
-                    BackupEntry::Tree { item_id, .. } => (item_id.clone(), RegistryOperation::DeleteTree),
+                    BackupEntry::Value { item_id, .. } => {
+                        (item_id.clone(), RegistryOperation::DeleteValue)
+                    }
+                    BackupEntry::Tree { item_id, .. } => {
+                        (item_id.clone(), RegistryOperation::DeleteTree)
+                    }
                 };
                 RegistryItemResult {
                     item_id,
@@ -679,8 +700,12 @@ pub fn restore_registry_backup_checked(
     for (idx, entry) in pkg.entries.iter().enumerate() {
         if journal_halted {
             let (item_id, op) = match entry {
-                BackupEntry::Value { item_id, .. } => (item_id.clone(), RegistryOperation::DeleteValue),
-                BackupEntry::Tree { item_id, .. } => (item_id.clone(), RegistryOperation::DeleteTree),
+                BackupEntry::Value { item_id, .. } => {
+                    (item_id.clone(), RegistryOperation::DeleteValue)
+                }
+                BackupEntry::Tree { item_id, .. } => {
+                    (item_id.clone(), RegistryOperation::DeleteTree)
+                }
             };
             results.push(RegistryItemResult {
                 item_id,
@@ -699,8 +724,12 @@ pub fn restore_registry_backup_checked(
         }
         if cancel.load(Ordering::Acquire) {
             let (item_id, op) = match entry {
-                BackupEntry::Value { item_id, .. } => (item_id.clone(), RegistryOperation::DeleteValue),
-                BackupEntry::Tree { item_id, .. } => (item_id.clone(), RegistryOperation::DeleteTree),
+                BackupEntry::Value { item_id, .. } => {
+                    (item_id.clone(), RegistryOperation::DeleteValue)
+                }
+                BackupEntry::Tree { item_id, .. } => {
+                    (item_id.clone(), RegistryOperation::DeleteTree)
+                }
             };
             results.push(RegistryItemResult {
                 item_id,
@@ -744,12 +773,7 @@ pub fn restore_registry_backup_checked(
                         cancel,
                     ),
                     Some("Restored") => check_already_restored_value(
-                        backend,
-                        backup_id,
-                        item_id,
-                        key,
-                        value,
-                        *digest,
+                        backend, backup_id, item_id, key, value, *digest,
                     ),
                     _ => RegistryItemResult {
                         item_id: item_id.clone(),
@@ -788,12 +812,7 @@ pub fn restore_registry_backup_checked(
                         cancel,
                     ),
                     Some("Restored") => check_already_restored_tree(
-                        backend,
-                        backup_id,
-                        item_id,
-                        key,
-                        manifest,
-                        cancel,
+                        backend, backup_id, item_id, key, manifest, cancel,
                     ),
                     _ => RegistryItemResult {
                         item_id: item_id.clone(),
@@ -834,9 +853,12 @@ pub fn restore_registry_backup_checked(
         tracker.set_item_progress((idx + 1) as u64, total);
     }
 
-    let all_ok = results
-        .iter()
-        .all(|r| matches!(r.status, RegistryItemStatus::Restored | RegistryItemStatus::AlreadyRestored));
+    let all_ok = results.iter().all(|r| {
+        matches!(
+            r.status,
+            RegistryItemStatus::Restored | RegistryItemStatus::AlreadyRestored
+        )
+    });
     tracker.set_state_stage(
         if all_ok {
             RegistryProgressState::Completed
@@ -878,8 +900,8 @@ fn is_restore_target_allowed(key: &RegKeyId, current_sid: Option<&str>) -> bool 
         return true;
     }
     if norm.starts_with("software\\microsoft\\windows\\currentversion\\uninstall\\") {
-        let tail = norm
-            .trim_start_matches("software\\microsoft\\windows\\currentversion\\uninstall\\");
+        let tail =
+            norm.trim_start_matches("software\\microsoft\\windows\\currentversion\\uninstall\\");
         return !tail.is_empty() && !tail.contains('\\');
     }
     !crate::security::is_protected_registry_write_subkey(&norm)
@@ -894,9 +916,11 @@ fn check_already_restored_value(
     expected_digest: [u8; 32],
 ) -> RegistryItemResult {
     let (status, reason, verified) = match backend.read_value(key, &value.name) {
-        Ok(existing) if value_digest(existing.reg_type, &existing.bytes) == expected_digest => {
-            (RegistryItemStatus::AlreadyRestored, "already_restored", true)
-        }
+        Ok(existing) if value_digest(existing.reg_type, &existing.bytes) == expected_digest => (
+            RegistryItemStatus::AlreadyRestored,
+            "already_restored",
+            true,
+        ),
         Ok(_) => (
             RegistryItemStatus::RestoreConflict,
             "existing_value_differs_after_restore",
@@ -932,9 +956,11 @@ fn check_already_restored_tree(
     cancel: &AtomicBool,
 ) -> RegistryItemResult {
     let (status, reason, verified) = match capture_tree_manifest(backend, root, cancel) {
-        Ok(cur) if cur.digest == manifest.digest => {
-            (RegistryItemStatus::AlreadyRestored, "already_restored", true)
-        }
+        Ok(cur) if cur.digest == manifest.digest => (
+            RegistryItemStatus::AlreadyRestored,
+            "already_restored",
+            true,
+        ),
         Ok(_) => (
             RegistryItemStatus::RestoreConflict,
             "tree_differs_after_restore",

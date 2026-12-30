@@ -2726,7 +2726,14 @@ pub fn known_folder_path(folder: KnownFolder) -> Option<PathBuf> {
         let mut raw_ptr: *mut u16 = std::ptr::null_mut();
         // SAFETY: SHGetKnownFolderPath allocates a null-terminated UTF-16 string via CoTaskMemAlloc.
         // We copy it into a Rust String and always free it with CoTaskMemFree when non-null.
-        let hr = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT as u32, std::ptr::null_mut(), &mut raw_ptr) };
+        let hr = unsafe {
+            SHGetKnownFolderPath(
+                id,
+                KF_FLAG_DEFAULT as u32,
+                std::ptr::null_mut(),
+                &mut raw_ptr,
+            )
+        };
         if hr == 0 && !raw_ptr.is_null() {
             let mut len = 0usize;
             unsafe {
@@ -2752,9 +2759,16 @@ pub fn known_folder_path(folder: KnownFolder) -> Option<PathBuf> {
 
     // Safe environment-based fallback (also used by isolated unit tests when env vars are redirected).
     match folder {
-        KnownFolder::Desktop => std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop")),
-        KnownFolder::StartMenuPrograms => std::env::var_os("APPDATA")
-            .map(|a| PathBuf::from(a).join("Microsoft").join("Windows").join("Start Menu").join("Programs")),
+        KnownFolder::Desktop => {
+            std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop"))
+        }
+        KnownFolder::StartMenuPrograms => std::env::var_os("APPDATA").map(|a| {
+            PathBuf::from(a)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+        }),
         KnownFolder::Startup => std::env::var_os("APPDATA").map(|a| {
             PathBuf::from(a)
                 .join("Microsoft")
@@ -2763,9 +2777,16 @@ pub fn known_folder_path(folder: KnownFolder) -> Option<PathBuf> {
                 .join("Programs")
                 .join("Startup")
         }),
-        KnownFolder::CommonDesktop => std::env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop")),
-        KnownFolder::CommonStartMenuPrograms => std::env::var_os("PROGRAMDATA")
-            .map(|d| PathBuf::from(d).join("Microsoft").join("Windows").join("Start Menu").join("Programs")),
+        KnownFolder::CommonDesktop => {
+            std::env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop"))
+        }
+        KnownFolder::CommonStartMenuPrograms => std::env::var_os("PROGRAMDATA").map(|d| {
+            PathBuf::from(d)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+        }),
         KnownFolder::CommonStartup => std::env::var_os("PROGRAMDATA").map(|d| {
             PathBuf::from(d)
                 .join("Microsoft")
@@ -2815,10 +2836,7 @@ pub fn resolve_long_path_no_follow(path: &Path) -> std::io::Result<PathBuf> {
         use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
 
         let raw = path.to_string_lossy();
-        if raw.trim().is_empty()
-            || raw.contains('\0')
-            || raw.chars().any(|c| c.is_control())
-        {
+        if raw.trim().is_empty() || raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "Invalid or empty path",
@@ -2833,9 +2851,8 @@ pub fn resolve_long_path_no_follow(path: &Path) -> std::io::Result<PathBuf> {
                 "UNC or network path refused",
             ));
         }
-        let subst_resolved = resolve_subst_path(&lexical).map_err(|msg| {
-            std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg)
-        })?;
+        let subst_resolved = resolve_subst_path(&lexical)
+            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg))?;
         if comparable_windows_path(&subst_resolved) != comparable_windows_path(&lexical) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -2858,7 +2875,8 @@ pub fn resolve_long_path_no_follow(path: &Path) -> std::io::Result<PathBuf> {
         wide.push(0);
 
         let mut buf = vec![0u16; 1024];
-        let mut len = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        let mut len =
+            unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
         if len as usize >= buf.len() && len > 0 && len < 32_768 {
             buf.resize(len as usize + 1, 0);
             len = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
@@ -2910,8 +2928,8 @@ fn final_path_and_identity_result(path: &Path) -> std::io::Result<VerifiedHandle
         use windows_sys::Win32::Storage::FileSystem::{
             CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, VOLUME_NAME_DOS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, OPEN_EXISTING, VOLUME_NAME_DOS,
         };
 
         let clean = crate::security::strip_windows_verbatim_prefix(path);

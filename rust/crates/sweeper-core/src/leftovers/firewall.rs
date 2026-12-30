@@ -19,7 +19,10 @@ use super::policy;
 /// Parses the `App=` field from a Windows Firewall rule registry string (e.g. `v2.31|Action=Allow|...|App=C:\App\foo.exe|`).
 pub(crate) fn extract_firewall_rule_app(rule_data: &str) -> Option<String> {
     for part in rule_data.split('|') {
-        if let Some(val) = part.strip_prefix("App=").or_else(|| part.strip_prefix("app=")) {
+        if let Some(val) = part
+            .strip_prefix("App=")
+            .or_else(|| part.strip_prefix("app="))
+        {
             let expanded = crate::programs::expand_windows_env_vars(val.trim());
             if expanded.is_empty() {
                 return None;
@@ -40,7 +43,12 @@ pub(crate) fn match_firewall_rules(
 ) -> Vec<(String, String, String)> {
     let exe_set: HashSet<String> = owned_exes
         .iter()
-        .map(|e| e.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase())
+        .map(|e| {
+            e.trim()
+                .trim_matches('"')
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+        })
         .filter(|e| !e.is_empty())
         .collect();
     if exe_set.is_empty() {
@@ -97,8 +105,7 @@ pub(super) fn scan_firewall_rules(
         }
 
         const STORE: &str = "PersistentStore";
-        const RULES_SUBKEY: &str =
-            r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+        const RULES_SUBKEY: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
 
         let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
         let key = match hklm.open_subkey_with_flags(RULES_SUBKEY, KEY_READ) {
@@ -161,7 +168,7 @@ pub(super) fn scan_firewall_rules(
                 reason: "Güvenlik duvarı kuralı".into(),
                 match_detail: format!("Uygulama yolu: {app_path}"),
                 risk_flags: vec!["Yalnızca rapor • güvenlik duvarı kuralı silinmez".into()],
-            registry: None,
+                registry: None,
             })
             .collect();
 
