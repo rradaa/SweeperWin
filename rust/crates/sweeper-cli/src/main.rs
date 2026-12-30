@@ -1327,7 +1327,7 @@ async fn execute_update(silent: bool, opts: GlobalOptions) -> ExitCode {
 
     let store = Arc::new(AppStore::open_default());
     let include_prereleases = store
-        .load_state()
+        .shared_state()
         .await
         .map(|s| s.updater.include_prereleases)
         .unwrap_or(false);

@@ -57,10 +57,9 @@ fn round_1_decimal(val: f64) -> f64 {
 }
 
 fn measure_memory() -> (u64, u64) {
-    let mut sys = System::new_with_specifics(
+    let sys = System::new_with_specifics(
         RefreshKind::nothing().with_memory(MemoryRefreshKind::everything()),
     );
-    sys.refresh_memory();
     (sys.used_memory(), sys.total_memory())
 }
 

@@ -214,6 +214,20 @@ pub fn build_reports_summary_paged(
     offset: usize,
     limit: Option<usize>,
 ) -> ReportsSummary {
+    build_reports_summary_filtered(reports, uninstall_history, period, None, offset, limit)
+}
+
+/// Builds paginated KPI metrics, trend buckets, and unified activity feed with optional kind filter.
+/// KPIs and trend buckets always cover the full `period`; `kind` filters the returned activity logs
+/// across the entire history before pagination.
+pub fn build_reports_summary_filtered(
+    reports: &[CleanupReport],
+    uninstall_history: &[UninstallHistoryEntry],
+    period: &str,
+    kind: Option<&str>,
+    offset: usize,
+    limit: Option<usize>,
+) -> ReportsSummary {
     let local_now = Local::now();
     let today = local_now.date_naive();
     let normalized_period = match period {
@@ -289,6 +303,9 @@ pub fn build_reports_summary_paged(
     }
 
     sortable_logs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.id.cmp(&a.1.id)));
+    if let Some(k) = kind.filter(|k| matches!(*k, "temizlik" | "parcalama" | "kaldirma")) {
+        sortable_logs.retain(|(_, log)| log.kind == k);
+    }
     let total_logs_count = sortable_logs.len();
 
     let logs_iter = sortable_logs.into_iter().map(|(_, log)| log).skip(offset);
@@ -442,5 +459,53 @@ mod tests {
         let sall = build_reports_summary(&reports, &[], "all");
         assert!(sall.trend.len() <= 7);
         assert_eq!(sall.completed_operations, 3);
+    }
+
+    #[test]
+    fn filtered_summary_finds_matching_logs_beyond_first_200() {
+        let now = Local::now();
+        let mut reports = Vec::with_capacity(205);
+        for i in 0..204 {
+            let ts = (now - Duration::minutes(i)).to_rfc3339();
+            reports.push(CleanupReport {
+                id: format!("rep_{i:03}"),
+                timestamp: ts,
+                trigger: ReportTrigger::Manual,
+                action_label: format!("Temizlik {i}"),
+                categories: Vec::new(),
+                total_files_removed: 1,
+                total_bytes_freed: 10,
+                errors_count: 0,
+                duration_ms: 100,
+                peak_rss_mb: 10.0,
+                shred_algorithm: None,
+            });
+        }
+        reports.push(CleanupReport {
+            id: "rep_shred_old".into(),
+            timestamp: (now - Duration::minutes(300)).to_rfc3339(),
+            trigger: ReportTrigger::Shred,
+            action_label: "Eski Parçalama".into(),
+            categories: Vec::new(),
+            total_files_removed: 1,
+            total_bytes_freed: 50,
+            errors_count: 0,
+            duration_ms: 200,
+            peak_rss_mb: 10.0,
+            shred_algorithm: None,
+        });
+
+        let unfiltered = build_reports_summary_filtered(&reports, &[], "all", None, 0, Some(200));
+        assert_eq!(unfiltered.total_logs_count, 205);
+        assert_eq!(unfiltered.logs.len(), 200);
+        assert!(!unfiltered.logs.iter().any(|l| l.id == "rep_shred_old"));
+
+        let filtered =
+            build_reports_summary_filtered(&reports, &[], "all", Some("parcalama"), 0, Some(200));
+        assert_eq!(filtered.total_logs_count, 1);
+        assert_eq!(filtered.logs.len(), 1);
+        assert_eq!(filtered.logs[0].id, "rep_shred_old");
+        // KPIs still cover the full period regardless of kind filter.
+        assert_eq!(filtered.completed_operations, 205);
     }
 }

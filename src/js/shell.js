@@ -252,9 +252,9 @@ export function renderShellHtml() {
       </aside>
 
       <!-- Borderless Studio Canvas (Zero Top Bar) -->
-      <div class="flex-1 flex flex-col min-w-0">
-        <div id="pending-scan-banner-root" class="px-lg xl:px-2xl pt-lg xl:pt-xl max-w-[1440px] w-full mx-auto empty:hidden"></div>
-        <main id="view-root" class="flex-1 px-lg xl:px-2xl py-lg xl:py-xl flex flex-col justify-start gap-lg max-w-[1440px] w-full mx-auto"></main>
+      <div class="flex-1 flex flex-col min-w-0 min-h-0">
+        <div id="pending-scan-banner-root" class="shrink-0 px-lg xl:px-2xl pt-lg xl:pt-xl max-w-[1440px] w-full mx-auto empty:hidden"></div>
+        <main id="view-root" class="flex-1 min-h-0 px-lg xl:px-2xl py-lg xl:py-xl flex flex-col justify-start gap-lg max-w-[1440px] w-full mx-auto"></main>
       </div>
     </div>
 
@@ -288,7 +288,7 @@ export function renderToast() {
         ? 'text-light-primary dark:text-dark-primary'
         : 'text-light-on-surface dark:text-dark-on-surface';
   root.innerHTML = `
-    <div role="status" class="sw-glass sw-enter pointer-events-auto px-lg py-md rounded-full flex items-center gap-sm">
+    <div role="status" class="sw-glass sw-enter pointer-events-none select-none px-lg py-md rounded-full flex items-center gap-sm">
       <span class="w-2 h-2 rounded-full bg-current shrink-0 ${color}"></span>
       <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface break-words">${escapeHtml(state.toast.message)}</span>
     </div>
@@ -322,10 +322,19 @@ export function renderUpdateToast() {
     try {
       showToast('Güncelleme başlatıldı...');
       const res = await api.installUpdate();
+      state.updateInstallStatus = res;
       if (res?.phase === 'error') {
         showToast(res.error || res.message || 'Güncelleme başarısız.', 'error');
+      } else if (res?.phase === 'relaunching' || res?.phase === 'installing') {
+        showToast(res.message || 'Güncelleme kurulumu başlatıldı.', 'success');
+      } else if (res?.phase === 'ready') {
+        showToast(res.message || 'Güncelleme indirildi ve doğrulandı.', 'success');
       } else {
-        showToast('Güncelleme indirildi.', 'success');
+        showToast(res?.message || 'SweeperWin zaten güncel.', 'info');
+        if (res?.phase === 'idle') {
+          state.updateResult = { ...(state.updateResult || {}), status: 'up_to_date' };
+          renderUpdateToast();
+        }
       }
     } catch (err) {
       showToast(err.message || 'Güncelleme başarısız.', 'error');

@@ -970,11 +970,15 @@ export function openLeftoversModal(program, options = {}) {
       return `<button type="button" data-lo-conf="${id}" ${controlsDisabled ? 'disabled' : ''} class="${cls} ${controlsDisabled ? 'opacity-50' : ''}">${label}</button>`;
     };
 
-    const filesCount = allItems.filter((i) => matchesFilter(i, 'files', 'all')).length;
-    const loadedRegCount = allItems.filter((i) => matchesFilter(i, 'registry', 'all')).length;
+    let filesCount = 0;
+    let loadedRegCount = 0;
+    for (const item of allItems) {
+      if (matchesFilter(item, 'files')) filesCount++;
+      else if (matchesFilter(item, 'registry')) loadedRegCount++;
+    }
     const totalRegCount = Number(session.report?.registryTotal) || loadedRegCount;
     const regCountLabel = totalRegCount > loadedRegCount ? `${loadedRegCount}/${totalRegCount}` : String(loadedRegCount);
-    const sysCount = allItems.filter((i) => matchesFilter(i, 'system', 'all')).length;
+    const sysCount = allItems.length - filesCount - loadedRegCount;
 
     let verificationSummaryHtml = '';
     if (session.verificationReport) {

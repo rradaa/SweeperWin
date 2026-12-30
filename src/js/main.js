@@ -73,6 +73,7 @@ const VIEW_RENDERERS = {
 function renderCurrentView() {
   const root = document.getElementById('view-root');
   if (!root) return;
+  document.getElementById('app')?.setAttribute('data-active-view', state.activeView);
   const renderer = VIEW_RENDERERS[state.activeView] || renderDashboard;
   try {
     renderer(root);

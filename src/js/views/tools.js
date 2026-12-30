@@ -4,6 +4,7 @@ import * as shell from '../shell.js';
 import { debounce, escapeHtml, formatBytes, notifyDataMutated, showToast, state, subscribe } from '../state.js';
 
 let overview = null;
+let overviewError = null;
 let loading = false;
 let thresholdMb = 500;
 let threshLoading = false;
@@ -23,6 +24,7 @@ let pendingLargeCount = null; // { thresh, count }
 subscribe((event) => {
   if (event === 'data-mutated') {
     overview = null;
+    overviewError = null;
     pendingLargeCount = null;
   }
 });
@@ -164,6 +166,29 @@ function extractCommandExecutable(cmd) {
   return raw;
 }
 
+function openLocationWithFeedback(targetPath) {
+  if (!targetPath) return;
+  api.openLocation(targetPath).catch((err) => {
+    showToast(err?.message || 'Konum açılamadı.', 'error');
+  });
+}
+
+async function refreshOverviewAfterMutation(thresh) {
+  const myOverviewSeq = ++overviewSeq;
+  try {
+    const nextOv = await api.getToolsOverview(thresh, { refresh: true });
+    if (myOverviewSeq === overviewSeq) {
+      overview = nextOv;
+      overviewError = null;
+      pendingLargeCount = null;
+    }
+  } catch (refreshErr) {
+    if (myOverviewSeq === overviewSeq) {
+      overviewError = refreshErr?.message || 'Sistem araçları verileri yenilenemedi.';
+    }
+  }
+}
+
 export function renderTools(container) {
   const isOverviewLoading = !overview && loading;
   const startupCount = overview?.startupCount ?? 0;
@@ -183,8 +208,21 @@ export function renderTools(container) {
       ? 'px-md py-xs rounded-full font-label text-label-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary transition-colors duration-state-change'
       : 'px-md py-xs rounded-full font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant transition-colors duration-state-change';
 
+  const errorBannerHtml = overviewError
+    ? `
+      <section class="sw-glass rounded-lg p-lg flex items-center justify-between gap-md flex-wrap border border-destructive/30">
+        <div class="flex flex-col min-w-0">
+          <span class="font-title text-title-md text-destructive">Sistem araçları verileri yüklenemedi</span>
+          <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant break-words">${escapeHtml(overviewError)}</span>
+        </div>
+        <button id="btn-tools-retry" type="button" class="px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm shrink-0">Tekrar Dene</button>
+      </section>
+    `
+    : '';
+
   container.innerHTML = `
     <div class="sw-enter flex flex-col gap-lg w-full">
+      ${errorBannerHtml}
       <!-- Top 2-Column Diagnostic Stage -->
       <section class="w-full grid grid-cols-1 xl:grid-cols-12 gap-lg items-stretch">
         <div class="xl:col-span-5 sw-glass relative overflow-hidden p-xl rounded-lg flex flex-col justify-between gap-lg">
@@ -195,7 +233,7 @@ export function renderTools(container) {
             </div>
             <div class="flex flex-col min-w-0">
               <span class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Sistem Araçları</span>
-              <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${isOverviewLoading ? 'Modüller taranıyor...' : (diagDone ? 'Tüm modüller güncel' : `6 modül hazır • ${formatBytes(totalPotential)} potansiyel`)}</span>
+              <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${isOverviewLoading ? 'Modüller taranıyor...' : (overviewError && !overview ? 'Modül verileri alınamadı' : (diagDone ? 'Tüm modüller güncel' : `6 modül hazır • ${formatBytes(totalPotential)} potansiyel`))}</span>
             </div>
           </div>
 
@@ -316,6 +354,12 @@ export function renderTools(container) {
     </div>
   `;
 
+  document.getElementById('btn-tools-retry')?.addEventListener('click', () => {
+    overviewError = null;
+    overview = null;
+    if (state.activeView === 'tools') renderTools(getLiveToolsContainer(container));
+  });
+
   // Threshold pills: refresh ONLY the Large File Hunter scan (not all 6 modules).
   container.querySelectorAll('[data-thresh]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -361,16 +405,11 @@ export function renderTools(container) {
       const res = await api.runDiagnostics();
       diagDone = true;
       notifyDataMutated();
-      const myOverviewSeq = ++overviewSeq;
-      const nextOv = await api.getToolsOverview(thresholdMb, { refresh: true });
-      if (myOverviewSeq === overviewSeq) {
-        overview = nextOv;
-        pendingLargeCount = null;
-      }
       showToast(
         `Tamamlandı: ${res.duplicatesRemoved} yinelenen, ${res.browserTracesRemoved} önbellek, ${res.registryRepaired} kayıt (${formatBytes(res.duplicatesFreed + res.browserTracesFreed)})`,
         'success',
       );
+      await refreshOverviewAfterMutation(thresholdMb);
     } catch (err) {
       showToast(err.message || 'Temizlik başarısız.', 'error');
     } finally {
@@ -383,8 +422,11 @@ export function renderTools(container) {
   const openDuplicatesModal = async () => {
     const mySession = ++modalSessionId;
     let scanResult = null;
+    let dupeScanError = null;
     let loadingDupes = true;
     const selectedPaths = new Set();
+    const bytesByPath = new Map();
+    let selectedBytes = 0;
 
     const renderDupes = () => {
       if (mySession !== modalSessionId) return;
@@ -395,6 +437,8 @@ export function renderTools(container) {
       let bodyHtml = '';
       if (loadingDupes) {
         bodyHtml = `<div class="py-2xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Yinelenen dosyalar SHA-256 ile taranıyor...</div>`;
+      } else if (dupeScanError) {
+        bodyHtml = `<div class="py-2xl text-center font-body text-body-md text-destructive">Tarama başarısız: ${escapeHtml(dupeScanError)}</div>`;
       } else if (groups.length === 0) {
         bodyHtml = `<div class="py-2xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Yinelenen dosya bulunamadı.</div>`;
       } else {
@@ -433,19 +477,30 @@ export function renderTools(container) {
         }).join('');
       }
 
-      let selectedBytes = 0;
+      bytesByPath.clear();
+      selectedBytes = 0;
       for (const g of groups) {
         for (const p of g.paths || []) {
-          if (selectedPaths.has(p)) selectedBytes += Number(g.sizeBytes) || 0;
+          const size = Number(g.sizeBytes) || 0;
+          bytesByPath.set(p, (bytesByPath.get(p) || 0) + size);
+          if (selectedPaths.has(p)) selectedBytes += size;
         }
       }
+
+      const subtitleText = loadingDupes
+        ? 'Taranıyor...'
+        : dupeScanError
+          ? 'Tarama başarısız'
+          : scanResult
+            ? `${groups.length} grup • ${scanResult.duplicateCount} kopya • ${formatBytes(scanResult.reclaimableBytes)}`
+            : 'Sonuç yok';
 
       const cleanBtnDisabled = selectedPaths.size === 0 || loadingDupes || cleaningDupes;
       const root = mountModal('max-w-[820px]', `
         <div class="flex items-center justify-between gap-md">
           <div class="flex flex-col min-w-0">
             <h3 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Yinelenen Dosyalar</h3>
-            <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${scanResult ? `${groups.length} grup • ${scanResult.duplicateCount} kopya • ${formatBytes(scanResult.reclaimableBytes)}` : 'Taranıyor...'}</span>
+            <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${subtitleText}</span>
           </div>
           <button id="tool-modal-close" type="button" aria-label="Kapat" class="text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">${icons.close('w-5 h-5')}</button>
         </div>
@@ -464,18 +519,12 @@ export function renderTools(container) {
       if (!root) return;
 
       const syncDupBtn = () => {
-        let bytes = 0;
-        for (const g of scanResult?.groups || []) {
-          for (const p of g.paths || []) {
-            if (selectedPaths.has(p)) bytes += Number(g.sizeBytes) || 0;
-          }
-        }
         const lbl = document.getElementById('dup-clean-lbl');
         const btn = document.getElementById('dup-clean-btn');
         if (lbl) {
           lbl.textContent = cleaningDupes
             ? 'Temizleniyor...'
-            : `Seçilenleri Çöp Kutusuna Taşı (${selectedPaths.size} • ${formatBytes(bytes)})`;
+            : `Seçilenleri Çöp Kutusuna Taşı (${selectedPaths.size} • ${formatBytes(selectedBytes)})`;
         }
         if (btn) {
           btn.disabled = selectedPaths.size === 0 || loadingDupes || cleaningDupes;
@@ -486,6 +535,9 @@ export function renderTools(container) {
       root.querySelectorAll('[data-dup-cb]').forEach((cb) => {
         cb.addEventListener('change', () => {
           const p = cb.getAttribute('data-dup-cb');
+          if (cb.checked !== selectedPaths.has(p)) {
+            selectedBytes += (cb.checked ? 1 : -1) * (bytesByPath.get(p) || 0);
+          }
           if (cb.checked) selectedPaths.add(p);
           else selectedPaths.delete(p);
           syncDupBtn();
@@ -494,8 +546,7 @@ export function renderTools(container) {
 
       root.querySelectorAll('[data-dup-loc]').forEach((b) => {
         b.addEventListener('click', () => {
-          const p = b.getAttribute('data-dup-loc');
-          if (p) api.openLocation(p).catch(() => {});
+          openLocationWithFeedback(b.getAttribute('data-dup-loc'));
         });
       });
 
@@ -518,6 +569,8 @@ export function renderTools(container) {
           if (state.activeView === 'tools') renderTools(getLiveToolsContainer(container));
 
           selectedPaths.clear();
+          dupeScanError = null;
+          scanResult = null;
           loadingDupes = true;
           renderDupes();
           activeToolScanCount += 1;
@@ -530,7 +583,9 @@ export function renderTools(container) {
             }
           } catch (scanErr) {
             if (mySession !== modalSessionId) return;
-            showToast(scanErr.message || 'Yeniden tarama başarısız.', 'error');
+            dupeScanError = scanErr?.message || 'Yeniden tarama başarısız.';
+            scanResult = null;
+            showToast(dupeScanError, 'error');
           } finally {
             activeToolScanCount = Math.max(0, activeToolScanCount - 1);
             if (mySession === modalSessionId) {
@@ -560,7 +615,9 @@ export function renderTools(container) {
       }
     } catch (err) {
       if (mySession !== modalSessionId) return;
-      showToast(err.message || 'Yinelenen dosyalar taranamadı.', 'error');
+      dupeScanError = err?.message || 'Yinelenen dosyalar taranamadı.';
+      scanResult = null;
+      showToast(dupeScanError, 'error');
     } finally {
       activeToolScanCount = Math.max(0, activeToolScanCount - 1);
       if (mySession === modalSessionId) {
@@ -623,8 +680,7 @@ export function renderTools(container) {
       if (!listRoot) return;
       listRoot.querySelectorAll('[data-ar-loc]').forEach((b) => {
         b.addEventListener('click', () => {
-          const p = b.getAttribute('data-ar-loc');
-          if (p) api.openLocation(p).catch(() => {});
+          openLocationWithFeedback(b.getAttribute('data-ar-loc'));
         });
       });
 
@@ -751,8 +807,34 @@ export function renderTools(container) {
     let selectedPath = null; // null = user profile
     let modalThresh = thresholdMb;
     let loadingLarge = true;
+    let largeScanError = null;
     let scanRes = { items: [], scannedPaths: [], filesScanned: 0 };
     const selectedLargePaths = new Set();
+
+    const syncMainLargeCountAfterDelete = (prevOverview) => {
+      if (!selectedPath && modalThresh === thresholdMb) {
+        const nextCount = (scanRes.items || []).length;
+        pendingLargeCount = { thresh: thresholdMb, count: nextCount };
+        if (prevOverview) {
+          overview = { ...prevOverview, largeFilesCount: nextCount };
+        }
+        if (state.activeView === 'tools') renderTools(getLiveToolsContainer(container));
+      } else {
+        if (prevOverview) {
+          overview = prevOverview;
+        }
+        const myOverviewSeq = ++overviewSeq;
+        api.getToolsOverview(thresholdMb, { refresh: true })
+          .then((nextOv) => {
+            if (myOverviewSeq !== overviewSeq) return;
+            overview = nextOv;
+            overviewError = null;
+            pendingLargeCount = null;
+            if (state.activeView === 'tools') renderTools(getLiveToolsContainer(container));
+          })
+          .catch(() => {});
+      }
+    };
 
     const syncBulkDeleteBtn = () => {
       const items = scanRes?.items || [];
@@ -786,18 +868,27 @@ export function renderTools(container) {
       if (mySession !== modalSessionId || mySeq !== scanSeq) return;
       loadingLarge = true;
       selectedLargePaths.clear();
+      largeScanError = null;
+      scanRes = { items: [], scannedPaths: [], filesScanned: 0 };
       renderLarge();
       activeToolScanCount += 1;
       try {
         const res = await api.scanLargeFiles(modalThresh, selectedPath);
         if (mySession !== modalSessionId || mySeq !== scanSeq) return;
         scanRes = res;
-        if (!selectedPath && overview && modalThresh === thresholdMb) {
-          overview.largeFilesCount = (scanRes.items || []).length;
+        if (!selectedPath && modalThresh === thresholdMb) {
+          const nextCount = (scanRes.items || []).length;
+          pendingLargeCount = { thresh: thresholdMb, count: nextCount };
+          if (overview) {
+            overview.largeFilesCount = nextCount;
+          }
+          if (state.activeView === 'tools') renderTools(getLiveToolsContainer(container));
         }
       } catch (err) {
         if (mySession !== modalSessionId || mySeq !== scanSeq) return;
-        showToast(err.message || 'Büyük dosyalar taranamadı.', 'error');
+        largeScanError = err?.message || 'Büyük dosyalar taranamadı.';
+        scanRes = { items: [], scannedPaths: [], filesScanned: 0 };
+        showToast(largeScanError, 'error');
       } finally {
         activeToolScanCount = Math.max(0, activeToolScanCount - 1);
         if (mySession === modalSessionId && mySeq === scanSeq) {
@@ -825,35 +916,43 @@ export function renderTools(container) {
         return `<button type="button" data-lf-thr="${val}" class="px-sm py-xs rounded-full font-label text-label-sm ${active ? 'bg-light-primary/15 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}">${label}</button>`;
       };
 
+      const headerSubtitle = loadingLarge
+        ? 'Dosyalar taranıyor...'
+        : largeScanError
+          ? 'Tarama başarısız'
+          : `${items.length} dosya bulundu • ${scanRes.filesScanned || 0} dosya incelendi`;
+
       const bodyHtml = loadingLarge
         ? `<div class="py-2xl text-center font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Dosyalar taranıyor...</div>`
-        : items.length === 0
-          ? `<div class="py-2xl text-center font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">&gt; ${tLabel} üzerinde dosya bulunamadı (${scanRes.filesScanned || 0} dosya tarandı).</div>`
-          : items.map((f, idx) => {
-              const checked = selectedLargePaths.has(f.path);
-              return `
-                <div class="flex items-center justify-between px-md py-sm rounded-md bg-light-surface-container/70 dark:bg-dark-surface-container-high/60 gap-md sw-row-opt">
-                  <label class="flex items-center gap-sm min-w-0 cursor-pointer flex-1">
-                    <input type="checkbox" data-lf-cb="${idx}" ${checked ? 'checked' : ''} class="w-4 h-4 rounded-sm accent-[var(--sw-accent)] shrink-0" />
-                    <div class="flex flex-col min-w-0">
-                      <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(f.name || f.path)}</span>
-                      <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(f.path)}</span>
+        : largeScanError
+          ? `<div class="py-2xl text-center font-body text-body-sm text-destructive">Tarama başarısız: ${escapeHtml(largeScanError)}</div>`
+          : items.length === 0
+            ? `<div class="py-2xl text-center font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">&gt; ${tLabel} üzerinde dosya bulunamadı (${scanRes.filesScanned || 0} dosya tarandı).</div>`
+            : items.map((f, idx) => {
+                const checked = selectedLargePaths.has(f.path);
+                return `
+                  <div class="flex items-center justify-between px-md py-sm rounded-md bg-light-surface-container/70 dark:bg-dark-surface-container-high/60 gap-md sw-row-opt">
+                    <label class="flex items-center gap-sm min-w-0 cursor-pointer flex-1">
+                      <input type="checkbox" data-lf-cb="${idx}" ${checked ? 'checked' : ''} class="w-4 h-4 rounded-sm accent-[var(--sw-accent)] shrink-0" />
+                      <div class="flex flex-col min-w-0">
+                        <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(f.name || f.path)}</span>
+                        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(f.path)}</span>
+                      </div>
+                    </label>
+                    <div class="flex items-center gap-xs shrink-0">
+                      <span class="font-mono text-mono-sm tabular-nums text-light-primary dark:text-dark-primary mr-xs">${formatBytes(f.sizeBytes)}</span>
+                      <button type="button" data-large-loc="${idx}" class="px-sm py-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-highest font-label text-label-sm text-light-on-surface dark:text-dark-on-surface">Konum</button>
+                      <button type="button" data-large-del="${idx}" ${cleaningLarge ? 'disabled' : ''} class="px-sm py-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-highest font-label text-label-sm text-destructive ${cleaningLarge ? 'opacity-50' : ''}">Çöp Kutusu</button>
                     </div>
-                  </label>
-                  <div class="flex items-center gap-xs shrink-0">
-                    <span class="font-mono text-mono-sm tabular-nums text-light-primary dark:text-dark-primary mr-xs">${formatBytes(f.sizeBytes)}</span>
-                    <button type="button" data-large-loc="${idx}" class="px-sm py-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-highest font-label text-label-sm text-light-on-surface dark:text-dark-on-surface">Konum</button>
-                    <button type="button" data-large-del="${idx}" ${cleaningLarge ? 'disabled' : ''} class="px-sm py-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-highest font-label text-label-sm text-destructive ${cleaningLarge ? 'opacity-50' : ''}">Çöp Kutusu</button>
                   </div>
-                </div>
-              `;
-            }).join('');
+                `;
+              }).join('');
 
       const root = mountModal('max-w-[860px]', `
         <div class="flex items-center justify-between gap-md">
           <div class="flex flex-col min-w-0">
             <h3 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Büyük Dosya Avcısı (&gt; ${tLabel})</h3>
-            <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${items.length} dosya bulundu • ${scanRes.filesScanned || 0} dosya incelendi</span>
+            <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${headerSubtitle}</span>
           </div>
           <button id="tool-modal-close" type="button" aria-label="Kapat" class="text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">${icons.close('w-5 h-5')}</button>
         </div>
@@ -922,7 +1021,7 @@ export function renderTools(container) {
       root.querySelectorAll('[data-large-loc]').forEach((b) => {
         b.addEventListener('click', () => {
           const item = items[Number(b.getAttribute('data-large-loc'))];
-          if (item?.path) api.openLocation(item.path).catch(() => {});
+          if (item?.path) openLocationWithFeedback(item.path);
         });
       });
 
@@ -932,17 +1031,20 @@ export function renderTools(container) {
           const idx = Number(b.getAttribute('data-large-del'));
           const item = items[idx];
           if (!item?.path) return;
+          const prevOverview = overview;
+          let deleted = false;
           cleaningLarge = true;
           b.disabled = true;
           syncBulkDeleteBtn();
           try {
             await api.deletePath(item.path);
+            deleted = true;
             notifyDataMutated();
             if (mySession !== modalSessionId) return;
             selectedLargePaths.delete(item.path);
             scanRes.items = items.filter((_, i) => i !== idx);
+            syncMainLargeCountAfterDelete(prevOverview);
             showToast(`${item.name} Çöp Kutusuna taşındı.`, 'success');
-            renderLarge();
           } catch (err) {
             if (mySession === modalSessionId) {
               showToast(err.message || 'Silme başarısız.', 'error');
@@ -950,7 +1052,10 @@ export function renderTools(container) {
             }
           } finally {
             cleaningLarge = false;
-            if (mySession === modalSessionId) syncBulkDeleteBtn();
+            if (mySession === modalSessionId) {
+              if (deleted) renderLarge();
+              else syncBulkDeleteBtn();
+            }
           }
         });
       });
@@ -959,6 +1064,8 @@ export function renderTools(container) {
         if (cleaningLarge) return;
         const targets = items.filter((it) => selectedLargePaths.has(it.path));
         if (targets.length === 0) return;
+        const prevOverview = overview;
+        let shouldRender = false;
         cleaningLarge = true;
         syncBulkDeleteBtn();
         let moved = 0;
@@ -983,16 +1090,22 @@ export function renderTools(container) {
           }
           if (mySession !== modalSessionId) return;
           scanRes.items = items.filter((it) => !removedPaths.has(it.path));
+          if (moved > 0) {
+            syncMainLargeCountAfterDelete(prevOverview);
+          }
           showToast(
             failed.length > 0
               ? `${moved} dosya taşındı, ${failed.length} dosya taşınamadı.`
               : `${moved} dosya Çöp Kutusuna taşındı (${formatBytes(freed)}).`,
             failed.length > 0 ? 'info' : 'success',
           );
-          renderLarge();
+          shouldRender = true;
         } finally {
           cleaningLarge = false;
-          if (mySession === modalSessionId) syncBulkDeleteBtn();
+          if (mySession === modalSessionId) {
+            if (shouldRender) renderLarge();
+            else syncBulkDeleteBtn();
+          }
         }
       });
     };
@@ -1025,13 +1138,8 @@ export function renderTools(container) {
       } else {
         const res = await api.repairRegistry(scanId, selectableIds);
         notifyDataMutated();
-        const myOverviewSeq = ++overviewSeq;
-        const nextOv = await api.getToolsOverview(thresholdMb, { refresh: true });
-        if (myOverviewSeq === overviewSeq) {
-          overview = nextOv;
-          pendingLargeCount = null;
-        }
         showToast(res.repaired > 0 ? `${res.repaired} kayıt defteri anahtarı onarıldı.` : 'Doğrulanmış silme yapılamadı.', 'success');
+        await refreshOverviewAfterMutation(thresholdMb);
       }
     } catch (err) {
       showToast(err.message || 'Kayıt defteri onarımı başarısız.', 'error');
@@ -1049,13 +1157,8 @@ export function renderTools(container) {
     try {
       const res = await api.cleanBrowserTraces();
       notifyDataMutated();
-      const myOverviewSeq = ++overviewSeq;
-      const nextOv = await api.getToolsOverview(thresholdMb, { refresh: true });
-      if (myOverviewSeq === overviewSeq) {
-        overview = nextOv;
-        pendingLargeCount = null;
-      }
       showToast(`Tarayıcı önbelleği temizlendi (${formatBytes(res.bytesFreed)})`, 'success');
+      await refreshOverviewAfterMutation(thresholdMb);
     } catch (err) {
       showToast(err.message || 'Tarayıcı önbelleği temizlenemedi.', 'error');
     } finally {
@@ -1164,7 +1267,7 @@ export function renderTools(container) {
 
   document.getElementById('tool-btn-ctx')?.addEventListener('click', openContextMenuModal);
 
-  if (!overview && !loading) {
+  if (!overview && !loading && !overviewError) {
     loading = true;
     const myOverviewSeq = ++overviewSeq;
     const fetchThresh = thresholdMb;
@@ -1173,12 +1276,18 @@ export function renderTools(container) {
       .then((res) => {
         if (myOverviewSeq !== overviewSeq) return;
         overview = res;
+        overviewError = null;
         if (pendingLargeCount && pendingLargeCount.thresh === thresholdMb) {
           overview.largeFilesCount = pendingLargeCount.count;
         }
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (myOverviewSeq !== overviewSeq) return;
+        overviewError = err?.message || 'Sistem araçları verileri alınamadı.';
+        showToast(overviewError, 'error');
+      })
       .finally(() => {
+        if (myOverviewSeq !== overviewSeq) return;
         loading = false;
         if (state.activeView === 'tools') renderTools(getLiveToolsContainer(container));
       });

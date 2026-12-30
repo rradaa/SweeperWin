@@ -4,6 +4,7 @@ import { registerModal, unregisterModal } from '../shell.js';
 import {
   applyLanguage,
   DEFAULT_APP_SETTINGS,
+  emit,
   escapeHtml,
   formatBytes,
   formatShortDate,
@@ -14,7 +15,7 @@ import {
   state,
   subscribe,
 } from '../state.js';
-import { ACCENT_PRESETS, applyAppearance, normalizeHex } from '../theme.js';
+import { ACCENT_PRESETS, applyAppearance, normalizeHex, parseStrictHex } from '../theme.js';
 
 let activeSettingsTab = restoreTab('settings', ['appearance', 'scanning', 'exclusions', 'maintenance'], 'appearance');
 let checkingUpdate = false;
@@ -26,10 +27,15 @@ let clearingLog = false;
 let restoringBackupId = null;
 let maintenanceStats = null;
 let backupOverview = null;
+let maintenanceLoadError = null;
 let loadingMaintenance = false;
 let persistSeq = 0;
 let updatePollTimer = null;
 let closeLogModalFn = null;
+let draftExPath = '';
+let draftExProg = '';
+
+const ACTIVE_UPDATE_PHASES = new Set(['checking', 'downloading', 'verifying', 'installing']);
 
 function stopUpdatePolling() {
   if (updatePollTimer) {
@@ -47,6 +53,7 @@ subscribe((event) => {
   if (event === 'data-mutated') {
     maintenanceStats = null;
     backupOverview = null;
+    maintenanceLoadError = null;
   } else if (event === 'navigate' && state.activeView !== 'settings') {
     stopUpdatePolling();
     if (closeLogModalFn) {
@@ -174,25 +181,33 @@ function renderUpdateStatusHtml(updStatus) {
 
 function startUpdatePolling(container) {
   stopUpdatePolling();
-  updatePollTimer = setInterval(async () => {
+  let pending = false;
+  const timer = setInterval(async () => {
+    if (pending || timer !== updatePollTimer) return;
     if (state.activeView !== 'settings') {
       stopUpdatePolling();
       return;
     }
     try {
+      pending = true;
       const status = await api.getUpdateStatus();
+      if (timer !== updatePollTimer) return;
+      const changed = JSON.stringify(status) !== JSON.stringify(state.updateInstallStatus);
       state.updateInstallStatus = status;
       const activeRoot = getActiveRoot(container);
-      if (state.activeView === 'settings' && activeSettingsTab === 'maintenance' && activeRoot) {
+      if (changed && state.activeView === 'settings' && activeSettingsTab === 'maintenance' && activeRoot) {
         renderSettings(activeRoot);
       }
       if (!status || ['idle', 'ready', 'relaunching', 'error'].includes(status.phase)) {
         stopUpdatePolling();
       }
     } catch (_) {
-      stopUpdatePolling();
+      if (timer === updatePollTimer) stopUpdatePolling();
+    } finally {
+      pending = false;
     }
   }, 300);
+  updatePollTimer = timer;
 }
 
 async function fetchLogTailSafe() {
@@ -514,7 +529,7 @@ export function renderSettings(container) {
             <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${excludedPaths.length} / 200</span>
           </div>
           <div class="flex items-center gap-sm">
-            <input id="ex-path-input" type="text" placeholder="C:\\ÖzelKlasör" aria-label="Hariç tutulacak klasör yolu" class="flex-1 min-w-0 sw-pill-bar px-md py-sm rounded-full font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none" />
+            <input id="ex-path-input" type="text" value="${escapeHtml(draftExPath)}" placeholder="C:\\ÖzelKlasör" aria-label="Hariç tutulacak klasör yolu" class="flex-1 min-w-0 sw-pill-bar px-md py-sm rounded-full font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none" />
             ${isTauri() ? `<button id="ex-path-pick" type="button" class="px-md py-sm rounded-full bg-light-surface-container dark:bg-dark-surface-container-high font-label text-label-sm text-light-on-surface dark:text-dark-on-surface shrink-0">Seç</button>` : ''}
             <button id="ex-path-add" type="button" class="px-md py-sm rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm shrink-0">Ekle</button>
           </div>
@@ -528,7 +543,7 @@ export function renderSettings(container) {
             <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${excludedPrograms.length} / 200</span>
           </div>
           <div class="flex items-center gap-sm">
-            <input id="ex-prog-input" type="text" placeholder="Program adı (ör. Docker)" aria-label="Hariç tutulacak program adı" class="flex-1 min-w-0 sw-pill-bar px-md py-sm rounded-full font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none" />
+            <input id="ex-prog-input" type="text" value="${escapeHtml(draftExProg)}" placeholder="Program adı (ör. Docker)" aria-label="Hariç tutulacak program adı" class="flex-1 min-w-0 sw-pill-bar px-md py-sm rounded-full font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none" />
             <button id="ex-prog-add" type="button" class="px-md py-sm rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm shrink-0">Ekle</button>
           </div>
           ${excludedPrograms.length >= 200 ? `<span class="font-body text-body-sm text-warning">Maksimum 200 program istisnası sınırına ulaşıldı.</span>` : ''}
@@ -575,6 +590,15 @@ export function renderSettings(container) {
         }).join('');
 
     tabContentHtml = `
+      ${maintenanceLoadError ? `
+        <section class="sw-glass rounded-lg p-lg flex items-center justify-between gap-md flex-wrap border border-destructive/30">
+          <div class="flex flex-col min-w-0">
+            <span class="font-title text-title-md text-destructive">Bakım verileri yüklenemedi</span>
+            <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant break-words">${escapeHtml(maintenanceLoadError)}</span>
+          </div>
+          <button id="btn-maintenance-retry" type="button" class="px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm shrink-0">Tekrar Dene</button>
+        </section>
+      ` : ''}
       <section class="w-full grid grid-cols-1 xl:grid-cols-2 gap-lg items-stretch">
         <div class="sw-glass rounded-lg p-xl flex flex-col gap-md">
           <h2 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Genel Davranış</h2>
@@ -699,8 +723,7 @@ export function renderSettings(container) {
   const accentPicker = document.getElementById('set-accent-picker');
   accentPicker?.addEventListener('input', (e) => {
     const hex = normalizeHex(e.target.value);
-    state.settings = { ...getSettings(), accentColor: hex };
-    applyAppearance(state.settings, true);
+    applyAppearance({ ...getSettings(), accentColor: hex }, true);
     const hexEl = document.getElementById('set-accent-hex');
     if (hexEl) hexEl.value = hex;
   });
@@ -709,7 +732,13 @@ export function renderSettings(container) {
   });
 
   document.getElementById('set-accent-hex')?.addEventListener('change', (e) => {
-    const hex = normalizeHex(e.target.value);
+    const hex = parseStrictHex(e.target.value);
+    if (!hex) {
+      e.target.value = normalizeHex(getSettings().accentColor);
+      showToast('Geçerli bir HEX renk kodu girin (ör. #38BDF8).', 'error');
+      return;
+    }
+    e.target.value = hex;
     void persistSettings({ accentColor: hex }, container);
   });
 
@@ -783,19 +812,36 @@ export function renderSettings(container) {
     }
   });
   document.getElementById('set-bg-interval')?.addEventListener('change', async (e) => {
-    const mins = Number(e.target.value) || 30;
+    const selectEl = e.target;
+    const prevInterval = state.appState?.backgroundScan?.intervalMinutes ?? bgInterval;
+    const mins = Number(selectEl.value) || 30;
     try {
       const updated = await api.updateBackgroundConfig({ intervalMinutes: mins });
       if (state.appState) state.appState.backgroundScan = updated;
       showToast(`Tarama aralığı ${mins} dk olarak ayarlandı.`, 'success');
     } catch (err) {
+      selectEl.value = String(prevInterval);
       showToast(err?.message || 'Güncellenemedi.', 'error');
+    } finally {
+      const activeRoot = getActiveRoot(container);
+      if (state.activeView === 'settings' && activeRoot) renderSettings(activeRoot);
     }
   });
 
   // Exclusions bindings
-  const addExPath = async (raw) => {
-    const clean = String(raw || '').trim();
+  const renderedExPaths = s.excludedPaths || [];
+  const renderedExProgs = s.excludedPrograms || [];
+
+  document.getElementById('ex-path-input')?.addEventListener('input', (e) => {
+    draftExPath = e.target.value;
+  });
+  document.getElementById('ex-prog-input')?.addEventListener('input', (e) => {
+    draftExProg = e.target.value;
+  });
+
+  const addExPath = async (raw, fromInput = false) => {
+    const submitted = String(raw || '');
+    const clean = submitted.trim();
     if (!clean) return;
     const normalizedCheck = clean.replace(/\//g, '\\').replace(/\\+$/, '');
     if (normalizedCheck.length <= 2) {
@@ -806,6 +852,7 @@ export function renderSettings(container) {
     const list = Array.from(new Set([...prevPaths, clean]));
     const res = await persistSettings({ excludedPaths: list }, container, null);
     if (res?.settings) {
+      if (fromInput && draftExPath === submitted) draftExPath = '';
       const savedPaths = res.settings.excludedPaths || [];
       if (savedPaths.length > prevPaths.length) {
         showToast('Klasör istisnaya eklendi.', 'success');
@@ -814,16 +861,20 @@ export function renderSettings(container) {
       } else {
         showToast('İstisna sınırı (200) aşıldı veya klasör yolu geçersiz olduğu için eklenemedi.', 'info');
       }
+      const activeRoot = getActiveRoot(container);
+      if (fromInput && state.activeView === 'settings' && activeRoot) renderSettings(activeRoot);
     }
   };
 
-  const addExProgram = async (raw) => {
-    const val = String(raw || '').trim();
+  const addExProgram = async (raw, fromInput = false) => {
+    const submitted = String(raw || '');
+    const val = submitted.trim();
     if (!val) return;
     const prevProgs = getSettings().excludedPrograms || [];
     const list = Array.from(new Set([...prevProgs, val]));
     const res = await persistSettings({ excludedPrograms: list }, container, null);
     if (res?.settings) {
+      if (fromInput && draftExProg === submitted) draftExProg = '';
       const savedProgs = res.settings.excludedPrograms || [];
       if (savedProgs.length > prevProgs.length) {
         showToast('Program istisnaya eklendi.', 'success');
@@ -832,43 +883,51 @@ export function renderSettings(container) {
       } else {
         showToast('İstisna sınırı (200) aşıldı veya girdi geçersiz olduğu için eklenemedi.', 'info');
       }
+      const activeRoot = getActiveRoot(container);
+      if (fromInput && state.activeView === 'settings' && activeRoot) renderSettings(activeRoot);
     }
   };
 
   document.getElementById('ex-path-add')?.addEventListener('click', () => {
-    void addExPath(document.getElementById('ex-path-input')?.value);
+    void addExPath(document.getElementById('ex-path-input')?.value, true);
   });
   document.getElementById('ex-path-input')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      void addExPath(e.currentTarget?.value);
+      void addExPath(e.currentTarget?.value, true);
     }
   });
   document.getElementById('ex-path-pick')?.addEventListener('click', async () => {
     const picked = await api.pickSingleFolderNative().catch(() => null);
-    if (picked) void addExPath(picked);
+    if (picked) void addExPath(picked, false);
   });
   container.querySelectorAll('[data-del-ex-path]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.getAttribute('data-del-ex-path'));
-      const next = (getSettings().excludedPaths || []).filter((_, i) => i !== idx);
+      const targetVal = renderedExPaths[idx];
+      if (btn.disabled || targetVal === undefined) return;
+      btn.disabled = true;
+      const next = (getSettings().excludedPaths || []).filter((item) => item !== targetVal);
       void persistSettings({ excludedPaths: next }, container);
     });
   });
 
   document.getElementById('ex-prog-add')?.addEventListener('click', () => {
-    void addExProgram(document.getElementById('ex-prog-input')?.value);
+    void addExProgram(document.getElementById('ex-prog-input')?.value, true);
   });
   document.getElementById('ex-prog-input')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      void addExProgram(e.currentTarget?.value);
+      void addExProgram(e.currentTarget?.value, true);
     }
   });
   container.querySelectorAll('[data-del-ex-prog]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.getAttribute('data-del-ex-prog'));
-      const next = (getSettings().excludedPrograms || []).filter((_, i) => i !== idx);
+      const targetVal = renderedExProgs[idx];
+      if (btn.disabled || targetVal === undefined) return;
+      btn.disabled = true;
+      const next = (getSettings().excludedPrograms || []).filter((item) => item !== targetVal);
       void persistSettings({ excludedPrograms: next }, container);
     });
   });
@@ -901,6 +960,7 @@ export function renderSettings(container) {
       const res = await api.checkUpdates();
       state.updateResult = res;
       if (res.status === 'update_available') {
+        state.updateDismissed = false;
         showToast(`Yeni sürüm mevcut: ${res.latestVersion}`, 'success');
       } else if (res.status === 'up_to_date') {
         showToast('SweeperWin güncel.', 'success');
@@ -909,6 +969,7 @@ export function renderSettings(container) {
       } else {
         showToast('Güncelleme kontrolü yapılamadı.', 'info');
       }
+      emit('update');
     } catch (err) {
       showToast(err?.message || 'Kontrol başarısız.', 'error');
     } finally {
@@ -959,6 +1020,7 @@ export function renderSettings(container) {
     renderSettings(container);
     try {
       maintenanceStats = await api.clearIconCache();
+      emit('icon-cache-cleared');
       showToast('İkon önbelleği temizlendi.', 'success');
     } catch (err) {
       showToast(err?.message || 'Önbellek temizlenemedi.', 'error');
@@ -1013,12 +1075,42 @@ export function renderSettings(container) {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-restore-bkp');
       if (!id || restoringBackupId !== null) return;
-      if (!window.confirm('Seçili .reg kayıt defteri yedeği sisteme geri yüklenecek. Devam etmek istiyor musunuz?')) return;
+      const snapshot = (backupOverview?.snapshots || []).find((b) => b.id === id) || null;
+      const isPlan = snapshot?.kind === 'registry_plan';
+      if (!window.confirm(isPlan
+        ? 'Seçili plandaki kayıt defteri öğeleri geri yüklenecek. Devam etmek istiyor musunuz?'
+        : 'Seçili .reg kayıt defteri yedeği sisteme geri yüklenecek. Devam etmek istiyor musunuz?')) return;
       restoringBackupId = id;
       renderSettings(container);
       try {
-        await api.restoreBackup(id);
-        showToast('Kayıt defteri yedeği geri yüklendi.', 'success');
+        if (isPlan) {
+          const jobId = `rst-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+          const res = await api.restoreRegistryBackup(snapshot.backupId || id, jobId);
+          const results = Array.isArray(res?.registryResults) ? res.registryResults : [];
+          const restoredCount = results.filter((r) => r.status === 'restored' || r.status === 'already_restored').length;
+          const failedItems = results.filter((r) => r.status !== 'restored' && r.status !== 'already_restored');
+          const failedCount = failedItems.length;
+          if (results.length > 0 && restoredCount === 0 && failedCount > 0) {
+            const firstReason = failedItems.find((r) => r.error || r.message)?.error
+              || failedItems.find((r) => r.error || r.message)?.message
+              || '';
+            showToast(
+              firstReason
+                ? `Kayıt defteri geri yüklenemedi (${failedCount} başarısız): ${firstReason}`
+                : `Kayıt defteri geri yüklenemedi (${failedCount} öğe başarısız).`,
+              'error',
+            );
+          } else if (failedCount > 0) {
+            showToast(`Kayıt defteri kısmen geri yüklendi (${restoredCount} başarılı, ${failedCount} başarısız).`, 'info');
+          } else if (results.length === 0) {
+            showToast('Geri yüklenecek kayıt defteri öğesi bulunamadı.', 'info');
+          } else {
+            showToast(`Kayıt defteri planı geri yükleme tamamlandı (${restoredCount} öğe).`, 'success');
+          }
+        } else {
+          await api.restoreBackup(id);
+          showToast('Kayıt defteri yedeği geri yüklendi.', 'success');
+        }
       } catch (err) {
         showToast(err?.message || 'Geri yükleme başarısız.', 'error');
       } finally {
@@ -1030,7 +1122,19 @@ export function renderSettings(container) {
   });
 
   document.getElementById('btn-export-settings')?.addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(getSettings(), null, 2)], { type: 'application/json' });
+    const bg = state.appState?.backgroundScan;
+    const exportPayload = {
+      ...getSettings(),
+      backgroundScan: {
+        enabled: Boolean(bg?.enabled),
+        intervalMinutes: Number(bg?.intervalMinutes || 30),
+        autoCleanSafeCategories: Boolean(bg?.autoCleanSafeCategories),
+      },
+      updater: {
+        autoCheckOnStartup: Boolean(state.appState?.updater?.autoCheckOnStartup),
+      },
+    };
+    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1056,6 +1160,23 @@ export function renderSettings(container) {
         if (state.appState?.preferences) {
           state.appState.preferences.autoScanLeftovers = Boolean(state.settings.autoScanLeftovers);
         }
+      }
+      if (parsed && typeof parsed.backgroundScan === 'object' && parsed.backgroundScan !== null) {
+        const bgPatch = {};
+        if (typeof parsed.backgroundScan.enabled === 'boolean') bgPatch.enabled = parsed.backgroundScan.enabled;
+        if (typeof parsed.backgroundScan.autoCleanSafeCategories === 'boolean') {
+          bgPatch.autoCleanSafeCategories = parsed.backgroundScan.autoCleanSafeCategories;
+        }
+        const mins = Number(parsed.backgroundScan.intervalMinutes);
+        if (Number.isFinite(mins) && mins > 0) bgPatch.intervalMinutes = mins;
+        if (Object.keys(bgPatch).length > 0) {
+          const updatedBg = await api.updateBackgroundConfig(bgPatch);
+          if (state.appState) state.appState.backgroundScan = updatedBg;
+        }
+      }
+      if (parsed && typeof parsed.updater === 'object' && typeof parsed.updater?.autoCheckOnStartup === 'boolean') {
+        const updRes = await api.saveSettings({ updater: { autoCheckOnStartup: parsed.updater.autoCheckOnStartup } });
+        if (updRes?.state) state.appState = updRes.state;
       }
       showToast('Ayarlar içe aktarıldı.', 'success');
       const activeRoot = getActiveRoot(container);
@@ -1101,21 +1222,43 @@ export function renderSettings(container) {
     }
   });
 
-  if (activeSettingsTab === 'maintenance' && (!maintenanceStats || !backupOverview) && !loadingMaintenance) {
+  document.getElementById('btn-maintenance-retry')?.addEventListener('click', () => {
+    maintenanceLoadError = null;
+    renderSettings(container);
+  });
+
+  if (activeSettingsTab === 'maintenance' && (!maintenanceStats || !backupOverview) && !loadingMaintenance && !maintenanceLoadError) {
     void loadMaintenanceData(container);
+  }
+
+  if (
+    state.activeView === 'settings'
+    && activeSettingsTab === 'maintenance'
+    && !updatePollTimer
+    && (installingUpdate || ACTIVE_UPDATE_PHASES.has(state.updateInstallStatus?.phase))
+  ) {
+    startUpdatePolling(container);
   }
 }
 
 async function loadMaintenanceData(container) {
   if (loadingMaintenance) return;
   loadingMaintenance = true;
+  let statsErr = null;
+  let bkpErr = null;
   try {
     const [stats, bkp] = await Promise.all([
-      api.getMaintenanceStats().catch(() => null),
-      api.getBackups().catch(() => null),
+      api.getMaintenanceStats().catch((err) => { statsErr = err; return null; }),
+      api.getBackups().catch((err) => { bkpErr = err; return null; }),
     ]);
     if (stats) maintenanceStats = stats;
     if (bkp) backupOverview = bkp;
+    if (statsErr || bkpErr) {
+      maintenanceLoadError = statsErr?.message || bkpErr?.message || 'Bakım verileri alınamadı.';
+      showToast(maintenanceLoadError, 'error');
+    } else {
+      maintenanceLoadError = null;
+    }
   } finally {
     loadingMaintenance = false;
     const activeRoot = getActiveRoot(container);

@@ -78,9 +78,12 @@ function openRestorePreviewModal(snapshot, container) {
   if (closePreviewModalFn) closePreviewModalFn();
 
   const MODAL_ID = 'backup-restore-preview-modal';
+  const isPlan = snapshot.kind === 'registry_plan';
   let closed = false;
-  let loadingKeys = true;
+  let loadingKeys = !isPlan;
   let keys = [];
+  let truncated = false;
+  let totalKeys = 0;
   let previewErr = '';
   let confirming = false;
 
@@ -109,7 +112,7 @@ function openRestorePreviewModal(snapshot, container) {
 
     root.innerHTML = `
       <div id="bkp-preview-backdrop" class="fixed inset-0 z-50 flex items-center justify-center p-lg bg-black/55 backdrop-blur-sm">
-        <div role="dialog" aria-modal="true" aria-labelledby="bkp-preview-title" class="sw-glass sw-enter w-full max-w-2xl max-h-[calc(100vh-48px)] overflow-y-auto rounded-lg p-xl flex flex-col gap-md">
+        <div role="dialog" aria-modal="true" aria-labelledby="bkp-preview-title" class="sw-glass sw-enter w-full max-w-[672px] max-h-[calc(100vh-48px)] overflow-y-auto rounded-lg p-xl flex flex-col gap-md">
           <div class="flex items-center justify-between gap-md">
             <div class="flex flex-col min-w-0">
               <h3 id="bkp-preview-title" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Kayıt Defteri Geri Yükleme Onayı</h3>
@@ -121,10 +124,19 @@ function openRestorePreviewModal(snapshot, container) {
           </div>
 
           <p class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            ${keys.length > 0 ? `Bu yedek aşağıdaki <strong>${keys.length}</strong> kayıt defteri anahtarını sisteme geri yükleyecek:` : 'Seçili .reg kayıt defteri yedeği sisteme geri yüklenecek.'}
+            ${isPlan
+              ? 'Seçili plandaki kayıt defteri öğeleri geri yüklenecek.'
+              : keys.length > 0 && truncated
+                ? (totalKeys > keys.length
+                  ? `Bu yedek toplam <strong>${totalKeys}</strong> kayıt defteri anahtarını sisteme geri yükleyecek (önizlemede ilk <strong>${keys.length}</strong> anahtar gösteriliyor):`
+                  : `Bu yedek <strong>${keys.length}+</strong> kayıt defteri anahtarını sisteme geri yükleyecek (önizleme ilk <strong>${keys.length}</strong> anahtarla sınırlıdır):`)
+                : keys.length > 0
+                  ? `Bu yedek aşağıdaki <strong>${keys.length}</strong> kayıt defteri anahtarını sisteme geri yükleyecek:`
+                  : 'Seçili .reg kayıt defteri yedeği sisteme geri yüklenecek.'}
           </p>
 
-          ${keysHtml}
+          ${isPlan ? '' : keysHtml}
+          ${!isPlan && keys.length > 0 && truncated ? `<div class="p-md rounded-md bg-warning-container text-on-warning-container font-body text-body-sm">Önizleme ilk ${keys.length} anahtarla sınırlıdır. Geri yükleme işlemi yedekteki tüm ${totalKeys > keys.length ? `${totalKeys} anahtarı` : 'anahtarları'} kapsar.</div>` : ''}
 
           <div class="flex items-center justify-end gap-sm pt-xs">
             <button id="bkp-preview-cancel" type="button" autofocus ${confirming ? 'disabled' : ''} class="px-lg py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-lg ${confirming ? 'opacity-50' : ''}">İptal</button>
@@ -151,13 +163,34 @@ function openRestorePreviewModal(snapshot, container) {
       const activeRoot = getActiveRoot(container);
       if (state.activeView === 'backup' && activeRoot) renderBackup(activeRoot);
       try {
-        if (snapshot.kind === 'registry_plan' && snapshot.backupId) {
+        if (isPlan) {
           const jobId = `rst-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-          const res = await api.restoreRegistryBackup(snapshot.backupId, jobId);
-          const restoredCount = Array.isArray(res?.registryResults)
-            ? res.registryResults.filter((r) => r.status === 'restored' || r.status === 'already_restored').length
-            : 0;
-          showToast(`Kayıt defteri planı geri yükleme tamamlandı (${restoredCount} öğe).`, 'success');
+          const res = await api.restoreRegistryBackup(snapshot.backupId || snapshot.id, jobId);
+          const results = Array.isArray(res?.registryResults) ? res.registryResults : [];
+          const restoredCount = results.filter((r) => r.status === 'restored' || r.status === 'already_restored').length;
+          const failedItems = results.filter((r) => r.status !== 'restored' && r.status !== 'already_restored');
+          const failedCount = failedItems.length;
+          if (results.length > 0 && restoredCount === 0 && failedCount > 0) {
+            const firstReason = failedItems.find((r) => r.error || r.message)?.error
+              || failedItems.find((r) => r.error || r.message)?.message
+              || '';
+            showToast(
+              firstReason
+                ? `Kayıt defteri geri yüklenemedi (${failedCount} başarısız): ${firstReason}`
+                : `Kayıt defteri geri yüklenemedi (${failedCount} öğe başarısız).`,
+              'error',
+            );
+            confirming = false;
+            renderModal();
+            return;
+          }
+          if (failedCount > 0) {
+            showToast(`Kayıt defteri kısmen geri yüklendi (${restoredCount} başarılı, ${failedCount} başarısız).`, 'info');
+          } else if (results.length === 0) {
+            showToast('Geri yüklenecek kayıt defteri öğesi bulunamadı.', 'info');
+          } else {
+            showToast(`Kayıt defteri planı geri yükleme tamamlandı (${restoredCount} öğe).`, 'success');
+          }
         } else {
           await api.restoreBackup(snapshot.id);
           showToast('Yedek başarıyla geri yüklendi.', 'success');
@@ -185,6 +218,7 @@ function openRestorePreviewModal(snapshot, container) {
     canClose: () => !confirming,
     onClose: close,
   });
+  if (isPlan) return;
   previewBackupSafe(snapshot.id)
     .then((res) => {
       if (closed) return;
@@ -195,6 +229,10 @@ function openRestorePreviewModal(snapshot, container) {
           : Array.isArray(res)
             ? res
             : [];
+      truncated = Boolean(res?.truncated);
+      totalKeys = Number.isFinite(Number(res?.totalKeys)) && Number(res.totalKeys) > 0
+        ? Number(res.totalKeys)
+        : keys.length;
     })
     .catch((err) => {
       if (closed) return;
@@ -215,17 +253,20 @@ export function renderBackup(container) {
   const quotaBytes = overview?.quotaBytes ?? 5 * 1024 * 1024 * 1024;
   const quotaPct = Math.min(100, Math.round((usedBytes / Math.max(quotaBytes, 1)) * 100));
   const lastBackup = overview?.lastBackupAt ? formatShortDate(overview.lastBackupAt) : 'Henüz yok';
-  const preClean = overview?.config?.preCleanRegistryBackup ?? true;
-  const autoRp = overview?.config?.autoRestorePoint ?? true;
+  const hasConfig = Boolean(overview && overview.config);
+  const preClean = hasConfig ? Boolean(overview.config.preCleanRegistryBackup) : null;
+  const autoRp = hasConfig ? Boolean(overview.config.autoRestorePoint) : null;
+  const configDisabled = updatingConfig || !hasConfig;
+  const toggleLabel = (val) => (val === null ? (loading ? '...' : 'Bilinmiyor') : (val ? 'Açık' : 'Kapalı'));
 
   const toggleCls = (on) =>
-    on
+    on === true
       ? 'px-sm py-xs rounded-full bg-light-primary/15 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary font-label text-label-sm'
       : 'px-sm py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant font-label text-label-sm';
 
   const rowsHtml =
     snapshots.length === 0
-      ? `<tr><td colspan="4" class="px-lg py-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">${loading ? 'Yedekler yükleniyor...' : 'Henüz oluşturulmuş bir yedek yok.'}</td></tr>`
+      ? `<tr><td colspan="4" class="px-lg py-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">${loading ? 'Yedekler yükleniyor...' : (loadError && !overview ? 'Yedekleme verileri yüklenemedi.' : 'Henüz oluşturulmuş bir yedek yok.')}</td></tr>`
       : snapshots.map((s) => {
           const isSystem = s.kind === 'system' || s.restorable === false;
           const missingFile = s.fileExists === false && !isSystem;
@@ -306,11 +347,11 @@ export function renderBackup(container) {
           <div class="flex flex-col gap-sm">
             <div class="flex items-center justify-between gap-md px-md py-sm rounded-md bg-light-surface-container/70 dark:bg-dark-surface-container-high/60">
               <span class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Temizlik öncesi kayıt defteri yedeği</span>
-              <button type="button" id="toggle-pre-reg" ${updatingConfig ? 'disabled' : ''} class="${toggleCls(preClean)} shrink-0">${preClean ? 'Açık' : 'Kapalı'}</button>
+              <button type="button" id="toggle-pre-reg" ${configDisabled ? 'disabled' : ''} class="${toggleCls(preClean)} ${configDisabled ? 'opacity-50' : ''} shrink-0">${toggleLabel(preClean)}</button>
             </div>
             <div class="flex items-center justify-between gap-md px-md py-sm rounded-md bg-light-surface-container/70 dark:bg-dark-surface-container-high/60">
               <span class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Sistem geri yükleme noktası oluştur</span>
-              <button type="button" id="toggle-auto-rp" ${updatingConfig ? 'disabled' : ''} class="${toggleCls(autoRp)} shrink-0">${autoRp ? 'Açık' : 'Kapalı'}</button>
+              <button type="button" id="toggle-auto-rp" ${configDisabled ? 'disabled' : ''} class="${toggleCls(autoRp)} ${configDisabled ? 'opacity-50' : ''} shrink-0">${toggleLabel(autoRp)}</button>
             </div>
           </div>
 
@@ -393,7 +434,7 @@ export function renderBackup(container) {
   });
 
   document.getElementById('toggle-pre-reg')?.addEventListener('click', async () => {
-    if (updatingConfig) return;
+    if (updatingConfig || !hasConfig) return;
     updatingConfig = true;
     renderBackup(container);
     try {
@@ -414,7 +455,7 @@ export function renderBackup(container) {
   });
 
   document.getElementById('toggle-auto-rp')?.addEventListener('click', async () => {
-    if (updatingConfig) return;
+    if (updatingConfig || !hasConfig) return;
     updatingConfig = true;
     renderBackup(container);
     try {

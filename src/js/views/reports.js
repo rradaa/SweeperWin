@@ -13,6 +13,7 @@ let period = '7d';
 let logFilter = 'all';
 let summary = null;
 let loading = false;
+let exporting = false;
 let clearingReports = false;
 let loadError = null;
 let lastFetchedAt = 0;
@@ -67,6 +68,43 @@ function csvCell(val) {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
+async function fetchAllLogsForExport(activePeriod, activeFilter, cachedLogs, cachedTotal) {
+  if (cachedTotal <= cachedLogs.length) {
+    return cachedLogs;
+  }
+  const pageSize = 1000;
+  const collected = [];
+  const seenIds = new Set();
+  let offset = 0;
+  let totalExpected = cachedTotal;
+
+  while (true) {
+    const page = await api.getReportsSummary(activePeriod, {
+      kind: activeFilter,
+      limit: pageSize,
+      offset,
+    });
+    const pageLogs = Array.isArray(page?.logs) ? page.logs : [];
+    if (Number.isFinite(Number(page?.totalLogsCount))) {
+      totalExpected = Number(page.totalLogsCount);
+    }
+    if (pageLogs.length === 0) break;
+
+    for (const item of pageLogs) {
+      const id = item?.id;
+      if (id != null && id !== '') {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+      collected.push(item);
+    }
+    offset += pageLogs.length;
+    if (collected.length >= totalExpected || pageLogs.length < pageSize) break;
+  }
+
+  return collected;
+}
+
 export function renderReports(container) {
   const saved = summary?.totalBytesSaved ?? 0;
   const ops = summary?.completedOperations ?? 0;
@@ -85,7 +123,7 @@ export function renderReports(container) {
   const totalLogsCount = Number(summary?.totalLogsCount ?? allLogs.length);
   const filteredLogs = logFilter === 'all' ? allLogs : allLogs.filter((l) => l.kind === logFilter);
   const shownLogs = filteredLogs.slice(0, 200);
-  const isTruncated = totalLogsCount > allLogs.length || filteredLogs.length > shownLogs.length;
+  const isTruncated = !loading && (totalLogsCount > allLogs.length || filteredLogs.length > shownLogs.length);
 
   const periodBtn = (val, label) => {
     const active = period === val;
@@ -115,17 +153,27 @@ export function renderReports(container) {
     `;
   }).join('');
 
+  const emptyRowsMessage = loading
+    ? 'Raporlar yükleniyor...'
+    : (loadError && !summary
+      ? 'Rapor verileri yüklenemedi.'
+      : (logFilter !== 'all' && (allLogs.length > 0 || totalLogsCount > 0)
+        ? 'Seçili filtre için eşleşen kayıt bulunamadı.'
+        : 'Henüz kayıtlı temizlik veya kaldırma işlemi yok.'));
+
   const rowsHtml =
-    shownLogs.length === 0
-      ? `<tr><td colspan="4" class="px-lg py-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">${loading ? 'Raporlar yükleniyor...' : 'Henüz kayıtlı temizlik veya kaldırma işlemi yok.'}</td></tr>`
-      : shownLogs.map((log) => `
-          <tr class="hover:bg-light-surface-container/50 dark:hover:bg-dark-surface-container-high/40 transition-colors duration-state-change">
-            <td class="px-lg py-md"><span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">${formatShortDate(log.timestamp)}</span></td>
-            <td class="px-lg py-md"><span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">${escapeHtml(log.title)}</span></td>
-            <td class="px-lg py-md"><span class="font-mono text-mono-sm tabular-nums text-light-primary dark:text-dark-primary whitespace-nowrap">${formatBytes(log.bytes)}</span></td>
-            <td class="px-lg py-md text-right"><span class="px-sm py-xs rounded-full bg-light-primary/15 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary font-label text-label-sm whitespace-nowrap">${escapeHtml(log.status)}</span></td>
-          </tr>
-        `).join('');
+    loading
+      ? `<tr><td colspan="4" class="px-lg py-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Raporlar yükleniyor...</td></tr>`
+      : shownLogs.length === 0
+        ? `<tr><td colspan="4" class="px-lg py-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">${emptyRowsMessage}</td></tr>`
+        : shownLogs.map((log) => `
+            <tr class="hover:bg-light-surface-container/50 dark:hover:bg-dark-surface-container-high/40 transition-colors duration-state-change">
+              <td class="px-lg py-md"><span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">${formatShortDate(log.timestamp)}</span></td>
+              <td class="px-lg py-md"><span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">${escapeHtml(log.title)}</span></td>
+              <td class="px-lg py-md"><span class="font-mono text-mono-sm tabular-nums text-light-primary dark:text-dark-primary whitespace-nowrap">${formatBytes(log.bytes)}</span></td>
+              <td class="px-lg py-md text-right"><span class="px-sm py-xs rounded-full bg-light-primary/15 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary font-label text-label-sm whitespace-nowrap">${escapeHtml(log.status)}</span></td>
+            </tr>
+          `).join('');
 
   const errorBannerHtml = loadError
     ? `
@@ -187,8 +235,8 @@ export function renderReports(container) {
             ${filterBtn('temizlik', 'Temizlik')}
             ${filterBtn('parcalama', 'Parçalama')}
             ${filterBtn('kaldirma', 'Kaldırma')}
-            <button id="btn-export-reports-csv" type="button" ${filteredLogs.length === 0 ? 'disabled' : ''} class="px-md py-xs rounded-full font-label text-label-sm bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface hover:opacity-85 ${filteredLogs.length === 0 ? 'opacity-50' : ''}">CSV</button>
-            <button id="btn-export-reports-json" type="button" ${filteredLogs.length === 0 ? 'disabled' : ''} class="px-md py-xs rounded-full font-label text-label-sm bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface hover:opacity-85 ${filteredLogs.length === 0 ? 'opacity-50' : ''}">JSON</button>
+            <button id="btn-export-reports-csv" type="button" ${exporting || loading || filteredLogs.length === 0 ? 'disabled' : ''} class="px-md py-xs rounded-full font-label text-label-sm bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface hover:opacity-85 ${exporting || loading || filteredLogs.length === 0 ? 'opacity-50' : ''}">CSV</button>
+            <button id="btn-export-reports-json" type="button" ${exporting || loading || filteredLogs.length === 0 ? 'disabled' : ''} class="px-md py-xs rounded-full font-label text-label-sm bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface hover:opacity-85 ${exporting || loading || filteredLogs.length === 0 ? 'opacity-50' : ''}">JSON</button>
             <button id="btn-clear-reports" type="button" ${clearingReports || (allLogs.length === 0 && ops === 0) ? 'disabled' : ''} class="px-md py-xs rounded-full font-label text-label-sm bg-light-surface-container dark:bg-dark-surface-container-high text-destructive hover:opacity-85 ${clearingReports || (allLogs.length === 0 && ops === 0) ? 'opacity-50' : ''}">${clearingReports ? 'Temizleniyor...' : 'Geçmişi Temizle'}</button>
           </div>
         </div>
@@ -226,12 +274,15 @@ export function renderReports(container) {
     btn.addEventListener('click', async () => {
       const nextPeriod = btn.getAttribute('data-rep-period') || '7d';
       const mySeq = ++fetchSeq;
+      if (period !== nextPeriod) summary = null;
+      period = nextPeriod;
       loading = true;
       loadError = null;
+      const loadingRoot = getActiveRoot(container);
+      if (state.activeView === 'reports' && loadingRoot) renderReports(loadingRoot);
       try {
-        const res = await api.getReportsSummary(nextPeriod);
+        const res = await api.getReportsSummary(nextPeriod, { kind: logFilter });
         if (mySeq !== fetchSeq) return;
-        period = nextPeriod;
         summary = res;
         lastFetchedAt = Date.now();
         loadError = null;
@@ -252,41 +303,94 @@ export function renderReports(container) {
   });
 
   container.querySelectorAll('[data-rep-filter]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      logFilter = btn.getAttribute('data-rep-filter') || 'all';
-      renderReports(container);
+    btn.addEventListener('click', async () => {
+      const nextFilter = btn.getAttribute('data-rep-filter') || 'all';
+      if (nextFilter === logFilter && summary && !loadError) return;
+      const mySeq = ++fetchSeq;
+      logFilter = nextFilter;
+      loading = true;
+      loadError = null;
+      const loadingRoot = getActiveRoot(container);
+      if (state.activeView === 'reports' && loadingRoot) renderReports(loadingRoot);
+      try {
+        const res = await api.getReportsSummary(period, { kind: nextFilter });
+        if (mySeq !== fetchSeq) return;
+        summary = res;
+        lastFetchedAt = Date.now();
+        loadError = null;
+      } catch (err) {
+        if (mySeq === fetchSeq) {
+          const msg = err?.message || 'Rapor verileri yüklenemedi.';
+          loadError = msg;
+          showToast(msg, 'error');
+        }
+      } finally {
+        if (mySeq === fetchSeq) {
+          loading = false;
+          const activeRoot = getActiveRoot(container);
+          if (state.activeView === 'reports' && activeRoot) renderReports(activeRoot);
+        }
+      }
     });
   });
 
-  document.getElementById('btn-export-reports-json')?.addEventListener('click', () => {
-    if (filteredLogs.length === 0) return;
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      period,
-      filter: logFilter,
-      totalBytesSaved: saved,
-      completedOperations: ops,
-      avgDurationSeconds: avgSec,
-      totalLogsCount,
-      logs: filteredLogs,
-    };
-    downloadTextFile(`sweeperwin-rapor-${period}.json`, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
-    showToast('Rapor JSON olarak dışa aktarıldı.', 'success');
+  document.getElementById('btn-export-reports-json')?.addEventListener('click', async () => {
+    if (exporting || loading || filteredLogs.length === 0) return;
+    exporting = true;
+    const activePeriod = period;
+    const activeFilter = logFilter;
+    const startRoot = getActiveRoot(container);
+    if (state.activeView === 'reports' && startRoot) renderReports(startRoot);
+    try {
+      const exportLogs = await fetchAllLogsForExport(activePeriod, activeFilter, filteredLogs, totalLogsCount);
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        period: activePeriod,
+        filter: activeFilter,
+        totalBytesSaved: saved,
+        completedOperations: ops,
+        avgDurationSeconds: avgSec,
+        totalLogsCount: exportLogs.length,
+        logs: exportLogs,
+      };
+      downloadTextFile(`sweeperwin-rapor-${activePeriod}.json`, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+      showToast('Rapor JSON olarak dışa aktarıldı.', 'success');
+    } catch (err) {
+      showToast(err?.message || 'Rapor dışa aktarılamadı.', 'error');
+    } finally {
+      exporting = false;
+      const activeRoot = getActiveRoot(container);
+      if (state.activeView === 'reports' && activeRoot) renderReports(activeRoot);
+    }
   });
 
-  document.getElementById('btn-export-reports-csv')?.addEventListener('click', () => {
-    if (filteredLogs.length === 0) return;
-    const header = ['Tarih', 'İşlem', 'Kategori', 'Kazanılan (Bayt)', 'Kazanılan', 'Durum'].map(csvCell).join(',');
-    const lines = filteredLogs.map((l) => [
-      formatShortDate(l.timestamp),
-      l.title,
-      l.kind,
-      l.bytes,
-      formatBytes(l.bytes),
-      l.status,
-    ].map(csvCell).join(','));
-    downloadTextFile(`sweeperwin-rapor-${period}.csv`, `\uFEFF${[header, ...lines].join('\r\n')}`, 'text/csv;charset=utf-8');
-    showToast('Rapor CSV olarak dışa aktarıldı.', 'success');
+  document.getElementById('btn-export-reports-csv')?.addEventListener('click', async () => {
+    if (exporting || loading || filteredLogs.length === 0) return;
+    exporting = true;
+    const activePeriod = period;
+    const activeFilter = logFilter;
+    const startRoot = getActiveRoot(container);
+    if (state.activeView === 'reports' && startRoot) renderReports(startRoot);
+    try {
+      const exportLogs = await fetchAllLogsForExport(activePeriod, activeFilter, filteredLogs, totalLogsCount);
+      const header = ['Tarih', 'İşlem', 'Kategori', 'Kazanılan (Bayt)', 'Kazanılan', 'Durum'].map(csvCell).join(',');
+      const lines = exportLogs.map((l) => [
+        formatShortDate(l.timestamp),
+        l.title,
+        l.kind,
+        l.bytes,
+        formatBytes(l.bytes),
+        l.status,
+      ].map(csvCell).join(','));
+      downloadTextFile(`sweeperwin-rapor-${activePeriod}.csv`, `\uFEFF${[header, ...lines].join('\r\n')}`, 'text/csv;charset=utf-8');
+      showToast('Rapor CSV olarak dışa aktarıldı.', 'success');
+    } catch (err) {
+      showToast(err?.message || 'Rapor dışa aktarılamadı.', 'error');
+    } finally {
+      exporting = false;
+      const activeRoot = getActiveRoot(container);
+      if (state.activeView === 'reports' && activeRoot) renderReports(activeRoot);
+    }
   });
 
   document.getElementById('btn-clear-reports')?.addEventListener('click', async () => {
@@ -322,7 +426,7 @@ export function renderReports(container) {
   if (!loading && !loadError && (!summary || Date.now() - lastFetchedAt > 10_000)) {
     loading = true;
     const mySeq = ++fetchSeq;
-    api.getReportsSummary(period)
+    api.getReportsSummary(period, { kind: logFilter })
       .then((res) => {
         if (mySeq !== fetchSeq) return;
         summary = res;

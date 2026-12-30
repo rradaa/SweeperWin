@@ -1,6 +1,7 @@
 //! Persistent, update-safe atomic JSON configuration store (`config.json`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use serde::Deserialize;
@@ -633,7 +634,7 @@ async fn write_bytes_atomic_safe(target: &Path, bytes: Vec<u8>) -> Result<()> {
 /// Thread-safe, atomic JSON state store.
 pub struct AppStore {
     config_file: PathBuf,
-    inner: Mutex<Option<AppStateStore>>,
+    inner: Mutex<Option<Arc<AppStateStore>>>,
 }
 
 impl AppStore {
@@ -659,8 +660,8 @@ impl AppStore {
 
     async fn load_or_init_locked<'a>(
         &self,
-        guard: &'a mut Option<AppStateStore>,
-    ) -> Result<&'a mut AppStateStore> {
+        guard: &'a mut Option<Arc<AppStateStore>>,
+    ) -> Result<&'a mut Arc<AppStateStore>> {
         if guard.is_none() {
             let loaded = match tokio::fs::read(&self.config_file).await {
                 Ok(bytes) => {
@@ -691,7 +692,7 @@ impl AppStore {
                 }
                 Err(err) => return Err(err.into()),
             };
-            *guard = Some(loaded);
+            *guard = Some(Arc::new(loaded));
         }
 
         // Safe because we just populated `guard` above if it was None.
@@ -702,6 +703,12 @@ impl AppStore {
     }
 
     pub async fn load_state(&self) -> Result<AppStateStore> {
+        Ok(self.shared_state().await?.as_ref().clone())
+    }
+
+    /// Readers keep a consistent snapshot after releasing the store lock.
+    /// Writers publish a replacement only after persistence succeeds.
+    pub async fn shared_state(&self) -> Result<Arc<AppStateStore>> {
         let mut guard = self.inner.lock().await;
         Ok(self.load_or_init_locked(&mut guard).await?.clone())
     }
@@ -709,7 +716,7 @@ impl AppStore {
     pub async fn update_onboarding(&self, patch: OnboardingPatch) -> Result<OnboardingState> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         if let Some(v) = patch.completed {
             next.onboarding.completed = v;
         }
@@ -727,14 +734,14 @@ impl AppStore {
         }
         let cloned = next.onboarding.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok(cloned)
     }
 
     pub async fn update_preferences(&self, patch: PreferencesPatch) -> Result<UserPreferences> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         if let Some(v) = patch.language {
             next.preferences.language = v;
         }
@@ -755,14 +762,14 @@ impl AppStore {
         }
         let cloned = next.preferences.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok(cloned)
     }
 
     pub async fn update_engine(&self, patch: EnginePatch) -> Result<EngineSettings> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         if let Some(v) = patch.concurrency_limit {
             next.engine.concurrency_limit = v;
         }
@@ -780,7 +787,7 @@ impl AppStore {
         }
         let cloned = next.engine.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok(cloned)
     }
 
@@ -790,11 +797,11 @@ impl AppStore {
     ) -> Result<BackgroundScanConfig> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         apply_background_patch(&mut next.background_scan, patch);
         let cloned = next.background_scan.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok(cloned)
     }
 
@@ -805,19 +812,19 @@ impl AppStore {
     ) -> Result<BackgroundScanConfig> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         next.last_scan_snapshot = snapshot_val;
         apply_background_patch(&mut next.background_scan, patch);
         let cloned = next.background_scan.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok(cloned)
     }
 
     pub async fn update_updater(&self, patch: UpdaterPatch) -> Result<UpdaterConfig> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         let _ = patch.github_owner;
         let _ = patch.github_repo;
         next.updater.github_owner = OFFICIAL_GITHUB_OWNER.into();
@@ -834,7 +841,7 @@ impl AppStore {
         next.updater.current_version = APP_VERSION.into();
         let cloned = next.updater.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok(cloned)
     }
 
@@ -845,7 +852,7 @@ impl AppStore {
     ) -> Result<BackupConfig> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         if let Some(v) = pre_clean_registry_backup {
             next.backup_config.pre_clean_registry_backup = v;
         }
@@ -854,29 +861,29 @@ impl AppStore {
         }
         let cloned = next.backup_config.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok(cloned)
     }
 
     pub async fn append_report(&self, report: CleanupReport) -> Result<Vec<CleanupReport>> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         next.reports.insert(0, report);
         next.reports.truncate(MAX_REPORTS);
         let cloned = next.reports.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok(cloned)
     }
 
     pub async fn clear_reports(&self) -> Result<()> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         next.reports.clear();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
 
         let sibling_hist = self
             .config_file
@@ -899,11 +906,11 @@ impl AppStore {
     ) -> Result<Vec<CleanupSchedule>> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         next.schedules = schedules;
         let cloned = next.schedules.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok(cloned)
     }
 
@@ -913,11 +920,11 @@ impl AppStore {
     {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         let result = f(&mut next.schedules);
         let cloned = next.schedules.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok((result, cloned))
     }
 
@@ -927,11 +934,11 @@ impl AppStore {
     ) -> Result<Option<DeepScanResult>> {
         let mut guard = self.inner.lock().await;
         let state = self.load_or_init_locked(&mut guard).await?;
-        let mut next = state.clone();
+        let mut next = state.as_ref().clone();
         next.last_scan_snapshot = snapshot_val;
         let cloned = next.last_scan_snapshot.clone();
         self.persist_locked(&next).await?;
-        *state = next;
+        *state = Arc::new(next);
         Ok(cloned)
     }
 }
@@ -987,6 +994,35 @@ fn apply_background_patch(bg: &mut BackgroundScanConfig, patch: BackgroundScanPa
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shared_reads_reuse_state_and_preserve_prior_snapshots() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = AppStore::new(dir.path().join("config.json"));
+        let first = store.shared_state().await.unwrap();
+        assert!(Arc::ptr_eq(&first, &store.shared_state().await.unwrap()));
+        let old = first.updater.include_prereleases;
+        store
+            .update_updater(UpdaterPatch {
+                include_prereleases: Some(!old),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let second = store.shared_state().await.unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(first.updater.include_prereleases, old);
+        assert_eq!(second.updater.include_prereleases, !old);
+        assert_eq!(
+            store
+                .load_state()
+                .await
+                .unwrap()
+                .updater
+                .include_prereleases,
+            !old
+        );
+    }
 
     #[tokio::test]
     async fn tolerant_loader_retains_valid_entries_and_clear_reports_clears_uninstall_history() {

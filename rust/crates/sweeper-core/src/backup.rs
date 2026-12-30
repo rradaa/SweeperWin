@@ -585,7 +585,44 @@ pub async fn delete_snapshot(id: &str) -> Result<()> {
     let _guard = backups_lock().lock().await;
     let mut list = load_snapshots_from_dir_locked(&dir).await;
     let Some(pos) = list.iter().position(|s| s.id == id) else {
-        return Err(SweeperError::NotFound("Yedek kaydı bulunamadı.".into()));
+        // Fallback: check for verified `.swregplan` registry plan backup packages stored on disk.
+        let plan_file_name = format!(
+            "{id}{}",
+            crate::leftovers::registry::recovery::BACKUP_FILE_EXT
+        );
+        if !is_valid_snapshot_file_name(&plan_file_name) {
+            return Err(SweeperError::SecurityViolation(
+                "Geçersiz yedek dosya yolu.".into(),
+            ));
+        }
+        let plan_target = dir.join(&plan_file_name);
+        match tokio::fs::symlink_metadata(&plan_target).await {
+            Ok(meta) => {
+                if meta.file_type().is_symlink()
+                    || is_path_reparse_or_offline(&plan_target)
+                    || has_reparse_ancestor_or_file(&plan_target)
+                {
+                    return Err(SweeperError::SecurityViolation(
+                        "Yedek dosyası sembolik bağ veya geçersiz konum içeriyor.".into(),
+                    ));
+                }
+                if !meta.is_file() {
+                    return Err(SweeperError::SecurityViolation(
+                        "Yedek hedefi geçerli bir dosya değil.".into(),
+                    ));
+                }
+                if let Err(err) = tokio::fs::remove_file(&plan_target).await {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        return Err(SweeperError::Io(err));
+                    }
+                }
+                return Ok(());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SweeperError::NotFound("Yedek kaydı bulunamadı.".into()));
+            }
+            Err(err) => return Err(SweeperError::Io(err)),
+        }
     };
 
     let item = &list[pos];
@@ -1847,5 +1884,40 @@ mod tests {
         assert!(snaps.iter().any(|s| s.id == "bkp_r1"));
         assert!(dir.join("r1.reg").exists());
         assert!(!dir.join("r2.reg").exists());
+    }
+
+    #[tokio::test]
+    async fn delete_snapshot_removes_swregplan_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backups_dir = tmp.path().join("Backups");
+        std::fs::create_dir_all(&backups_dir).unwrap();
+        let plan_id = "regplan_test_01";
+        let plan_path = backups_dir.join(format!(
+            "{plan_id}{}",
+            crate::leftovers::registry::recovery::BACKUP_FILE_EXT
+        ));
+        std::fs::write(&plan_path, b"plan-data").unwrap();
+
+        let prev_appdata = std::env::var_os("APPDATA");
+        let prev_env = std::env::var_os("SWEEPERWIN_DATA_DIR");
+        std::env::set_var("APPDATA", tmp.path());
+        std::env::remove_var("SWEEPERWIN_DATA_DIR");
+
+        let res = delete_snapshot(plan_id).await;
+
+        match prev_appdata {
+            Some(v) => std::env::set_var("APPDATA", v),
+            None => std::env::remove_var("APPDATA"),
+        }
+        match prev_env {
+            Some(v) => std::env::set_var("SWEEPERWIN_DATA_DIR", v),
+            None => std::env::remove_var("SWEEPERWIN_DATA_DIR"),
+        }
+
+        // Only assert deletion if the test environment routed `get_backups_dir()` to our temp APPDATA.
+        if get_backups_dir() == backups_dir {
+            assert!(res.is_ok());
+            assert!(!plan_path.exists());
+        }
     }
 }

@@ -82,7 +82,9 @@ export function emit(event = 'update') {
 }
 
 export function escapeHtml(str) {
-  return String(str ?? '')
+  const text = String(str ?? '');
+  if (!/[&<>"']/.test(text)) return text;
+  return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

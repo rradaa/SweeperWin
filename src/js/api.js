@@ -255,6 +255,7 @@ export const api = {
   // Reports & History
   getReportsSummary: (period = '7d', opts = {}) => {
     const params = new URLSearchParams({ period: String(period || '7d') });
+    if (opts && opts.kind && opts.kind !== 'all') params.set('kind', String(opts.kind));
     if (opts && opts.limit != null) params.set('limit', String(opts.limit));
     if (opts && opts.offset != null) params.set('offset', String(opts.offset));
     return requestJson(`/api/reports/summary?${params.toString()}`);

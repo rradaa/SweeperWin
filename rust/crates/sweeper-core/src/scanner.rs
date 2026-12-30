@@ -53,6 +53,14 @@ const PROTECTED_WALK_DIRS: &[&str] = &[
     "index-dir",
 ];
 
+fn scan_io_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(windows)]
+    if path.as_os_str().len() >= 240 && path.is_absolute() {
+        return std::borrow::Cow::Owned(crate::windows_system::to_windows_verbatim_path(path));
+    }
+    std::borrow::Cow::Borrowed(path)
+}
+
 /// Probes whether a file is currently locked by another process or unremovable on Windows
 /// without modifying its contents. Returns `false` in sandbox mode or on non-Windows platforms.
 pub fn is_file_locked_or_unremovable(path: &Path) -> bool {
@@ -64,11 +72,7 @@ pub fn is_file_locked_or_unremovable(path: &Path) -> bool {
         use std::os::windows::fs::OpenOptionsExt;
         const DELETE_ACCESS: u32 = 0x0001_0000;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let open_path = if path.as_os_str().len() >= 240 && path.is_absolute() {
-            crate::windows_system::to_windows_verbatim_path(path)
-        } else {
-            path.to_path_buf()
-        };
+        let open_path = scan_io_path(path);
         std::fs::OpenOptions::new()
             .access_mode(DELETE_ACCESS)
             .share_mode(0)
@@ -235,14 +239,7 @@ fn scan_directory_stream_sync(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        #[cfg(windows)]
-        let fs_dir = if current_dir.as_os_str().len() >= 240 && current_dir.is_absolute() {
-            crate::windows_system::to_windows_verbatim_path(&current_dir)
-        } else {
-            current_dir.clone()
-        };
-        #[cfg(not(windows))]
-        let fs_dir = current_dir.clone();
+        let fs_dir = scan_io_path(&current_dir);
 
         let reader = match std::fs::read_dir(&fs_dir) {
             Ok(rd) => rd,
@@ -331,16 +328,7 @@ fn scan_directory_stream_sync(
                 }
             }
 
-            let file_name = file_name_cow.into_owned();
-
-            #[cfg(windows)]
-            let fs_entry = if full_path.as_os_str().len() >= 240 && full_path.is_absolute() {
-                crate::windows_system::to_windows_verbatim_path(&full_path)
-            } else {
-                full_path.clone()
-            };
-            #[cfg(not(windows))]
-            let fs_entry = full_path.clone();
+            let fs_entry = scan_io_path(&full_path);
 
             let Ok(meta) = std::fs::symlink_metadata(&fs_entry) else {
                 stats.skipped_count += 1;
@@ -391,7 +379,7 @@ fn scan_directory_stream_sync(
                 stats.files.push(ScannedFileRecord {
                     id: short_sha256_id(&rel),
                     category_id,
-                    file_name,
+                    file_name: file_name_cow.into_owned(),
                     display_path: to_windows_display_path(&rel),
                     relative_path: rel,
                     size_bytes: size,

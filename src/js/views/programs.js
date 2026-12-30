@@ -1,3 +1,4 @@
+import { filterPrograms } from './programSearch.js';
 import { api } from '../api.js';
 import { icons } from '../icons.js';
 import {
@@ -12,7 +13,6 @@ import {
 } from '../operationModel.js';
 import { isModalOpen } from '../shell.js';
 import {
-  debounce,
   emit,
   escapeHtml,
   formatBytes,
@@ -22,17 +22,27 @@ import {
   restoreTab,
   showToast,
   state,
+  subscribe,
 } from '../state.js';
 import { openHunterOverlay } from './hunter.js';
 import { openLeftoversModal } from './leftoversModal.js';
 
 let activeTab = restoreTab('programs', ['desktop', 'uwp', 'watched', 'extensions'], 'desktop');
 let searchQuery = '';
+let searchDebounceTimer = null;
+
+function cancelPendingSearch() {
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+}
 let sortColumn = null;
 let sortDirection = 1;
 const programCollator = new Intl.Collator('tr-TR', { sensitivity: 'base', numeric: true });
 let snapshot = null;
 let loading = false;
+let initialLoadFailed = false;
 let listRefreshError = null;
 let lastRemovedProgram = null; // { ...program, program, tab, restorePointNote, requiresReboot, inventoryUnconfirmed, stillInstalled }
 let lastFailedUninstall = null; // { program, message, errorKind, restorePointNote, offerRefreshOnly }
@@ -80,8 +90,17 @@ function detectLauncherLabel(item) {
 const selectedIds = new Set();
 const programIconCache = new Map(); // id -> dataUrl | null
 const pendingIconIds = new Set();
+let iconCacheEpoch = 0;
 const programSizeCache = new Map(); // id -> number
 const pendingSizeIds = new Set();
+
+subscribe((event) => {
+  if (event === 'icon-cache-cleared') {
+    iconCacheEpoch += 1;
+    programIconCache.clear();
+    pendingIconIds.clear();
+  }
+});
 
 function initials(name) {
   const parts = String(name || '').trim().split(/\s+/);
@@ -94,15 +113,22 @@ function initials(name) {
   return out || 'AP';
 }
 
+function getTabList() {
+  if (!snapshot) return [];
+  return snapshot[activeTab] || [];
+}
+
+function pruneSelectedIds() {
+  if (selectedIds.size === 0 || !snapshot) return;
+  const validIds = new Set(getTabList().map((p) => p.id));
+  for (const id of Array.from(selectedIds)) {
+    if (!validIds.has(id)) selectedIds.delete(id);
+  }
+}
+
 function getCurrentList() {
   if (!snapshot) return [];
-  const raw = snapshot[activeTab] || [];
-  const q = searchQuery.trim().toLocaleLowerCase('tr-TR');
-  if (!q) return raw;
-  return raw.filter((item) => {
-    const hay = `${item.name || ''} ${item.publisher || ''} ${item.browser || ''}`.toLocaleLowerCase('tr-TR');
-    return hay.includes(q);
-  });
+  return filterPrograms(snapshot[activeTab] || [], searchQuery);
 }
 
 function getEffectiveSize(item) {
@@ -111,9 +137,17 @@ function getEffectiveSize(item) {
   return Number(programSizeCache.get(item?.id)) || 0;
 }
 
+function getTotalDesktopBytes(snap) {
+  if (!snap) return 0;
+  const desktop = Array.isArray(snap.desktop) ? snap.desktop : [];
+  if (desktop.length === 0) return Number(snap.totalDesktopBytes) || 0;
+  const effectiveSum = desktop.reduce((sum, p) => sum + getEffectiveSize(p), 0);
+  return Math.max(Number(snap.totalDesktopBytes) || 0, effectiveSum);
+}
+
 function comparePrograms(a, b) {
-  const nameOrder = programCollator.compare(a.name || '', b.name || '');
-  if (sortColumn === 'name') return sortDirection * nameOrder;
+  const nameOrder = () => programCollator.compare(a.name || '', b.name || '');
+  if (sortColumn === 'name') return sortDirection * nameOrder();
 
   const key = sortColumn === 'publisher' && activeTab === 'extensions' ? 'profile' : sortColumn;
   const aValue = key === 'size' ? getEffectiveSize(a) : (a[key] || '').trim();
@@ -121,11 +155,11 @@ function comparePrograms(a, b) {
   if (Boolean(aValue) !== Boolean(bValue)) return aValue ? -1 : 1;
 
   const order = key === 'size' ? aValue - bValue : programCollator.compare(aValue, bValue);
-  return sortDirection * order || nameOrder;
+  return sortDirection * order || nameOrder();
 }
 
-function getSelectedBytes() {
-  const list = getCurrentList();
+function getSelectedBytes(list) {
+  if (!selectedIds.size) return 0;
   let sum = 0;
   for (const item of list) {
     if (selectedIds.has(item.id)) sum += getEffectiveSize(item);
@@ -161,13 +195,13 @@ function hydrateSizeBatch(items, onSizesUpdated) {
             item.sizeBytes = sz;
             delta += sz;
             if (state.activeView === 'programs') {
-              const slot = document.querySelector(`[data-prog-size-slot="${CSS.escape(item.id)}"]`);
+              const slot = document.getElementById(`prog-size-${item.id}`);
               if (slot) slot.textContent = formatBytes(sz);
             }
           }
         }
-        if (delta > 0 && snapshot && activeTab === 'desktop' && state.activeView === 'programs') {
-          snapshot.totalDesktopBytes = (snapshot.desktop || []).reduce((s, p) => s + getEffectiveSize(p), 0);
+        if (delta > 0 && snapshot && state.activeView === 'programs') {
+          snapshot.totalDesktopBytes = getTotalDesktopBytes(snapshot);
           const totalEl = document.getElementById('prog-total-bytes');
           if (totalEl) totalEl.textContent = formatBytes(snapshot.totalDesktopBytes);
         }
@@ -208,8 +242,10 @@ function hydrateIconBatch(items) {
       uninstallString: item.uninstallString || '',
     }));
 
+    const myEpoch = iconCacheEpoch;
     api.getProgramIcons(payload)
       .then((res) => {
+        if (myEpoch !== iconCacheEpoch) return;
         const map = res?.icons || {};
         for (const item of chunk) {
           const rawUrl = typeof map[item.id] === 'string' ? map[item.id] : null;
@@ -217,7 +253,7 @@ function hydrateIconBatch(items) {
           programIconCache.set(item.id, url);
           pendingIconIds.delete(item.id);
           if (url && state.activeView === 'programs') {
-            const slot = document.querySelector(`[data-prog-icon-slot="${CSS.escape(item.id)}"]`);
+            const slot = document.getElementById(`prog-icon-${item.id}`);
             if (slot) {
               slot.innerHTML = `<img src="${escapeHtml(url)}" alt="" class="w-8 h-8 object-contain rounded-sm" loading="lazy" />`;
               slot.classList.remove(
@@ -234,6 +270,7 @@ function hydrateIconBatch(items) {
         }
       })
       .catch(() => {
+        if (myEpoch !== iconCacheEpoch) return;
         for (const item of chunk) pendingIconIds.delete(item.id);
       });
   }
@@ -301,15 +338,18 @@ function setupRowHydrationObserver(scrollWrap, items, onSizesUpdated) {
 }
 
 export function renderPrograms(container, options = {}) {
+  cancelPendingSearch();
   const prevTableScroll = options.resetScroll
     ? 0
     : (document.getElementById('prog-scroll-wrap')?.scrollTop ?? 0);
   const prevWinScroll = options.resetScroll ? 0 : window.scrollY;
+  pruneSelectedIds();
+  const tabList = getTabList();
   const list = getCurrentList();
   const totalDesktopCount = snapshot?.desktop?.length || 0;
-  const totalDesktopBytes = snapshot?.totalDesktopBytes || 0;
+  const totalDesktopBytes = getTotalDesktopBytes(snapshot);
   const brokenCount = snapshot?.brokenCount || 0;
-  const selectedSize = getSelectedBytes();
+  const selectedSize = getSelectedBytes(tabList);
 
   const tabBtn = (id, label) => {
     const active = activeTab === id;
@@ -354,7 +394,7 @@ export function renderPrograms(container, options = {}) {
       </td>
       <td class="px-lg py-md">
         <div class="flex items-center gap-md">
-          <span data-prog-icon-slot="${escapeHtml(item.id)}" class="w-10 h-10 rounded-md ${badgeCls} flex items-center justify-center font-mono text-mono-sm font-semibold shrink-0 overflow-hidden">${renderProgramIconInner(item)}</span>
+          <span id="prog-icon-${escapeHtml(item.id)}" data-prog-icon-slot="${escapeHtml(item.id)}" class="w-10 h-10 rounded-md ${badgeCls} flex items-center justify-center font-mono text-mono-sm font-semibold shrink-0 overflow-hidden">${renderProgramIconInner(item)}</span>
           <div class="flex flex-col min-w-0">
             <div class="flex items-center gap-sm">
               <span title="${escapeHtml(item.name)}" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate max-w-[380px]">${escapeHtml(item.name)}</span>
@@ -365,7 +405,7 @@ export function renderPrograms(container, options = {}) {
         </div>
       </td>
       <td class="px-lg py-md"><span title="${escapeHtml(isExt ? item.profile : item.publisher || '—')}" class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant truncate block max-w-[240px]">${escapeHtml(isExt ? item.profile : item.publisher || '—')}</span></td>
-      <td class="px-lg py-md"><span data-prog-size-slot="${escapeHtml(item.id)}" class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">${effSize > 0 ? formatBytes(effSize) : '—'}</span></td>
+      <td class="px-lg py-md"><span id="prog-size-${escapeHtml(item.id)}" data-prog-size-slot="${escapeHtml(item.id)}" class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">${effSize > 0 ? formatBytes(effSize) : '—'}</span></td>
       <td class="px-lg py-md"><span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(isExt ? (item.enabled ? 'Etkin' : 'Pasif') : item.installDate || '—')}</span></td>
       <td class="px-lg py-md text-right">
         <button type="button" data-prog-remove="${escapeHtml(item.id)}" ${isBusy ? 'disabled' : ''} class="${actionBtnCls} ${isBusy ? 'opacity-60' : ''}">${removingProgramIds.has(item.id) ? 'Kaldırılıyor...' : (isBroken ? 'Zorla Kaldır' : 'Kaldır')}</button>
@@ -381,13 +421,20 @@ export function renderPrograms(container, options = {}) {
     tbody.innerHTML = '';
     const tab = activeTab;
     setupRowHydrationObserver(scrollWrapEl, items, () => {
-      if (sortColumn === 'size' && tab === activeTab && tbody.isConnected && state.activeView === 'programs') {
-        renderRowsProgressive(tbody, getCurrentList(), scrollWrapEl, scrollWrapEl?.scrollTop ?? 0);
+      if (tab === activeTab && tbody.isConnected && state.activeView === 'programs') {
+        if (typeof syncSelectionUI === 'function') syncSelectionUI();
+        if (sortColumn === 'size') {
+          renderRowsProgressive(tbody, getCurrentList(), scrollWrapEl, scrollWrapEl?.scrollTop ?? 0);
+        }
       }
     });
 
     if (loading && !snapshot) {
       tbody.innerHTML = `<tr><td colspan="6" class="px-lg py-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Programlar taranıyor...</td></tr>`;
+      return;
+    }
+    if (!snapshot && initialLoadFailed) {
+      tbody.innerHTML = `<tr><td colspan="6" class="px-lg py-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Program listesi yüklenemedi.</td></tr>`;
       return;
     }
     if (items.length === 0) {
@@ -433,9 +480,9 @@ export function renderPrograms(container, options = {}) {
   };
 
   container.innerHTML = `
-    <div class="sw-enter flex flex-col gap-lg w-full">
+    <div class="sw-enter flex flex-col gap-lg w-full flex-1 min-h-0">
       <!-- Compact Luminous Summary Row -->
-      <section class="w-full grid grid-cols-1 md:grid-cols-3 gap-lg items-stretch">
+      <section class="w-full shrink-0 grid grid-cols-1 md:grid-cols-3 gap-lg items-stretch">
         <div class="sw-glass relative overflow-hidden rounded-lg p-xl flex items-center justify-between gap-md">
           <div class="sw-halo absolute inset-0 pointer-events-none"></div>
           <div class="relative z-10 flex flex-col gap-xs min-w-0">
@@ -469,7 +516,7 @@ export function renderPrograms(container, options = {}) {
         const queueTotal = decisionQueue.size();
         const queueBadge = queueTotal > 1 ? ` (1/${queueTotal})` : '';
         return `
-        <div id="prog-decision-panel" role="region" aria-label="İşlem onayı" class="sw-glass sw-enter px-lg py-md rounded-lg flex items-center justify-between gap-md flex-wrap">
+        <div id="prog-decision-panel" role="region" aria-label="İşlem onayı" class="sw-glass sw-enter shrink-0 px-lg py-md rounded-lg flex items-center justify-between gap-md flex-wrap">
           <div class="flex flex-col gap-xs min-w-0">
             <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">${escapeHtml(activeDecision.title)}${escapeHtml(queueBadge)}</span>
             ${activeDecision.detail ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(activeDecision.detail)}</span>` : ''}
@@ -485,7 +532,7 @@ export function renderPrograms(container, options = {}) {
 
       <!-- Active Steam / Launcher Protocol Uninstall Wait Banners (per operationId) -->
       ${Array.from(activeLauncherWaits.values()).map((waitCtx) => `
-        <div data-launcher-wait="${escapeHtml(waitCtx.operationId)}" class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
+        <div data-launcher-wait="${escapeHtml(waitCtx.operationId)}" class="sw-glass sw-enter shrink-0 px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
           <div class="flex flex-col min-w-0">
             <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(waitCtx.launcherName)} bekleme aşamasında • ${escapeHtml(waitCtx.program.name)}</span>
             <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${waitCtx.stopRequested ? 'Durdurma istendi. İşlem yanıtı bekleniyor.' : (waitCtx.stopError ? escapeHtml(waitCtx.stopError) : (waitCtx.manualScanRequested ? 'Asıl yanıt bekleniyor. Yanıt sonrası kalıntılar taranacak.' : `${escapeHtml(waitCtx.launcherName)} kaldırma penceresi yanıtı bekleniyor.`))}</span>
@@ -503,7 +550,7 @@ export function renderPrograms(container, options = {}) {
 
       <!-- List Refresh Error Banner (does not mask uninstall outcome) -->
       ${listRefreshError ? `
-        <div role="status" class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
+        <div role="status" class="sw-glass sw-enter shrink-0 px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
           <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">Liste yenilenemedi: ${escapeHtml(listRefreshError)}</span>
           <div class="flex items-center gap-sm shrink-0">
             <button id="btn-retry-list-only" type="button" class="px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">Listeyi yenile</button>
@@ -514,7 +561,7 @@ export function renderPrograms(container, options = {}) {
 
       <!-- Optional Bulk Result Summary -->
       ${lastBulkSummary ? `
-        <div role="status" class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
+        <div role="status" class="sw-glass sw-enter shrink-0 px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
           <div class="flex flex-col min-w-0">
             <span class="font-title text-title-md ${lastBulkSummary.kind === 'error' ? 'text-destructive' : 'text-light-on-surface dark:text-dark-on-surface'}">${escapeHtml(lastBulkSummary.title)}</span>
             ${lastBulkSummary.detail ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(lastBulkSummary.detail)}</span>` : ''}
@@ -531,7 +578,7 @@ export function renderPrograms(container, options = {}) {
 
       <!-- Optional Failed Uninstall Recovery Pill -->
       ${lastFailedUninstall ? `
-        <div role="status" class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
+        <div role="status" class="sw-glass sw-enter shrink-0 px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
           <div class="flex flex-col min-w-0">
             <span class="font-title text-title-md text-destructive truncate">${escapeHtml(lastFailedUninstall.program.name)} kaldırılamadı</span>
             <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(lastFailedUninstall.message)}</span>
@@ -548,7 +595,7 @@ export function renderPrograms(container, options = {}) {
 
       <!-- Optional Post-Uninstall Leftovers Action Pill -->
       ${lastRemovedProgram ? `
-        <div role="status" class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
+        <div role="status" class="sw-glass sw-enter shrink-0 px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
           <div class="flex flex-col min-w-0">
             <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(lastRemovedProgram.name)} kaldırıldı</span>
             ${lastRemovedProgram.restorePointNote ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(lastRemovedProgram.restorePointNote)}</span>` : ''}
@@ -572,7 +619,7 @@ export function renderPrograms(container, options = {}) {
       ` : ''}
 
       <!-- Floating Pill Toolbar (4 tabs + Hunter Mode + Force + Multi Remove) -->
-      <div class="flex flex-wrap items-center justify-between gap-md">
+      <div class="flex flex-wrap items-center justify-between gap-md shrink-0">
         <div class="sw-pill-bar inline-flex items-center p-xs rounded-full gap-xs overflow-x-auto max-w-full">
           ${tabBtn('desktop', 'Masaüstü')}
           ${tabBtn('uwp', 'Windows Uygulamaları')}
@@ -608,8 +655,8 @@ export function renderPrograms(container, options = {}) {
       </div>
 
       <!-- Borderless Glass Application Table -->
-      <div class="sw-glass w-full rounded-lg overflow-hidden">
-        <div id="prog-scroll-wrap" class="overflow-x-auto max-h-[calc(100vh-330px)] min-h-[140px] overflow-y-auto">
+      <div class="sw-glass w-full rounded-lg overflow-hidden flex-1 min-h-[180px] flex flex-col">
+        <div id="prog-scroll-wrap" class="flex-1 min-h-0 overflow-x-auto overflow-y-auto">
           <table class="w-full text-left border-collapse">
             <thead class="sticky top-0 bg-light-surface/95 dark:bg-dark-surface-container-low/95 backdrop-blur-md z-10">
               <tr class="border-b border-light-outline-variant/60 dark:border-dark-outline-variant/80">
@@ -634,13 +681,14 @@ export function renderPrograms(container, options = {}) {
   }
 
   const syncSelectionUI = () => {
+    const tabList = getTabList();
     const cur = getCurrentList();
     const sizeEl = document.getElementById('prog-selected-size');
     const countEl = document.getElementById('prog-selected-count');
     const multiLabel = document.getElementById('prog-multi-label');
     const multiBtn = document.getElementById('btn-multi-remove');
     const selectAll = document.getElementById('prog-select-all');
-    if (sizeEl) sizeEl.textContent = formatBytes(getSelectedBytes());
+    if (sizeEl) sizeEl.textContent = formatBytes(getSelectedBytes(tabList));
     if (countEl) countEl.textContent = `${selectedIds.size} Seçili`;
     if (multiLabel) {
       multiLabel.textContent = isBulkRemoving ? 'Kaldırılıyor...' : `Çoklu Kaldır (${selectedIds.size})`;
@@ -658,6 +706,8 @@ export function renderPrograms(container, options = {}) {
   // Bind tabs
   container.querySelectorAll('[data-prog-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      cancelPendingSearch();
+      searchQuery = '';
       activeTab = btn.getAttribute('data-prog-tab');
       rememberTab('programs', activeTab);
       selectedIds.clear();
@@ -697,10 +747,13 @@ export function renderPrograms(container, options = {}) {
     try {
       snapshot = await api.getPrograms({ refresh: true });
       listRefreshError = null;
+      initialLoadFailed = false;
+      pruneSelectedIds();
       reconcileRemovedStatusWithSnapshot();
       return true;
     } catch (err) {
       listRefreshError = err?.message || 'Program listesi alınamadı.';
+      if (!snapshot) initialLoadFailed = true;
       return false;
     }
   };
@@ -980,22 +1033,22 @@ export function renderPrograms(container, options = {}) {
   });
 
   // Search — debounced 120ms, progressive DocumentFragment render
-  const applySearchFilter = debounce((nextVal) => {
-    searchQuery = nextVal;
-    const tbody = document.getElementById('prog-tbody');
-    const wrap = document.getElementById('prog-scroll-wrap');
-    if (!tbody) return;
-    const nextList = getCurrentList();
-    renderRowsProgressive(tbody, nextList, wrap, 0);
-    const selectAll = document.getElementById('prog-select-all');
-    if (selectAll) {
-      selectAll.checked = nextList.length > 0 && nextList.every((i) => selectedIds.has(i.id));
-    }
-  }, 120);
-
   const searchEl = document.getElementById('prog-search');
   searchEl?.addEventListener('input', (e) => {
-    applySearchFilter(e.target.value);
+    const nextVal = e.target.value;
+    const myTab = activeTab;
+    searchQuery = nextVal;
+    cancelPendingSearch();
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      if (state.activeView !== 'programs' || myTab !== activeTab) return;
+      const tbody = document.getElementById('prog-tbody');
+      const wrap = document.getElementById('prog-scroll-wrap');
+      if (!tbody) return;
+      const nextList = getCurrentList();
+      renderRowsProgressive(tbody, nextList, wrap, 0);
+      syncSelectionUI();
+    }, 120);
   });
 
   // Select all
@@ -1003,7 +1056,7 @@ export function renderPrograms(container, options = {}) {
     const cur = getCurrentList();
     const checked = Boolean(e.target.checked);
     if (checked) cur.forEach((i) => selectedIds.add(i.id));
-    else selectedIds.clear();
+    else cur.forEach((i) => selectedIds.delete(i.id));
     container.querySelectorAll('[data-prog-cb]').forEach((cb) => {
       cb.checked = checked;
     });
@@ -1348,7 +1401,7 @@ export function renderPrograms(container, options = {}) {
   document.getElementById('btn-multi-remove')?.addEventListener('click', async () => {
     if (isBulkRemoving || isForceRemovingBroken) return;
     const tabAtStart = activeTab;
-    const listNow = getCurrentList().filter((p) => selectedIds.has(p.id));
+    const listNow = getTabList().filter((p) => selectedIds.has(p.id));
     if (listNow.length === 0) return;
     const estBytes = listNow.reduce((acc, p) => acc + getEffectiveSize(p), 0);
     const ok = await askInlineDecision({
@@ -1493,14 +1546,21 @@ export function renderPrograms(container, options = {}) {
     }
   });
 
-  if (!snapshot && !loading) {
+  if (!snapshot && !loading && !initialLoadFailed) {
     loading = true;
     renderPrograms(getLiveProgramsContainer(container));
     api.getPrograms()
       .then((res) => {
         snapshot = res;
+        listRefreshError = null;
+        initialLoadFailed = false;
+        pruneSelectedIds();
       })
-      .catch((err) => showToast(err.message || 'Programlar alınamadı.', 'error'))
+      .catch((err) => {
+        initialLoadFailed = true;
+        listRefreshError = err?.message || 'Programlar alınamadı.';
+        showToast(listRefreshError, 'error');
+      })
       .finally(() => {
         loading = false;
         if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));

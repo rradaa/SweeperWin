@@ -8,7 +8,7 @@ Rust, Tauri v2 ve Vanilla JavaScript ile geliştirilmiş; yerel ve çevrimdış�
 
 ## Sürüm
 
-- **Son Sürüm:** `v0.1.4` (Windows paketleri ve CLI: `0.1.4`)
+- **Son Sürüm:** `v0.1.5` (Windows paketleri ve CLI: `0.1.5`)
 - **Platform:** Windows 10 / 11 (x64)
 - **Lisans:** [MIT Lisansı](LICENSE)
 

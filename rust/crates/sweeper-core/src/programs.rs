@@ -1617,7 +1617,7 @@ pub async fn desktop_inventory(strict: bool) -> Option<Vec<InstalledProgram>> {
                     }
                 }
             }
-            out.sort_by_key(|a| a.name.to_lowercase());
+            out.sort_by_cached_key(|a| a.name.to_lowercase());
             Some(out)
         })
         .await

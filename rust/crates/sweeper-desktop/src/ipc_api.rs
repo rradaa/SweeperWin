@@ -368,24 +368,26 @@ pub async fn dispatch_api(
             }))
         }
         ("POST", "/api/shred/execute") => shred_execute(backend, &payload).await,
-        ("GET", "/api/schedules") => match backend.store.load_state().await {
+        ("GET", "/api/schedules") => match backend.store.shared_state().await {
             Ok(state) => IpcResponse::ok(json!({ "schedules": state.schedules })),
             Err(e) => IpcResponse::err(500, e.to_string()),
         },
         ("POST", "/api/schedules") => create_schedule(backend, &payload).await,
-        ("GET", "/api/reports") => match backend.store.load_state().await {
+        ("GET", "/api/reports") => match backend.store.shared_state().await {
             Ok(state) => IpcResponse::ok(json!({ "reports": state.reports })),
             Err(e) => IpcResponse::err(500, e.to_string()),
         },
         ("GET", "/api/reports/summary") => {
             let period = get_query_param(path, "period").unwrap_or("7d");
+            let kind = get_query_param(path, "kind")
+                .filter(|k| matches!(*k, "temizlik" | "parcalama" | "kaldirma"));
             let offset = get_query_param(path, "offset")
                 .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(0);
             let limit = get_query_param(path, "limit")
                 .and_then(|v| v.parse::<usize>().ok())
                 .map(|l| l.clamp(1, 1000));
-            reports_summary(backend, period, offset, limit).await
+            reports_summary(backend, period, kind, offset, limit).await
         }
         ("DELETE", "/api/reports") => match backend.store.clear_reports().await {
             Ok(()) => IpcResponse::ok(json!({ "reports": [] })),
@@ -572,7 +574,7 @@ pub async fn dispatch_api(
 }
 
 async fn bootstrap(backend: &AppBackend) -> IpcResponse {
-    let state = match backend.store.load_state().await {
+    let state = match backend.store.shared_state().await {
         Ok(s) => s,
         Err(e) => return IpcResponse::err(500, e.to_string()),
     };
@@ -582,11 +584,7 @@ async fn bootstrap(backend: &AppBackend) -> IpcResponse {
         .unwrap_or_else(|_| "en-US".to_string());
     let suggested_language = resolve_locale(LanguagePreference::Auto, &[os_locale.as_str()]);
     let auto_profile = detect_auto_engine_profile();
-    let latest_bg = backend
-        .daemon
-        .get_latest_scan()
-        .await
-        .or_else(|| state.last_scan_snapshot.clone());
+    let latest_bg = backend.daemon.shared_latest_scan().await;
     let update_status = backend.updater.get_status().await;
     let pending_scans = sw_leftovers::list_pending_scans().await;
     let app_settings = sw_settings::load_settings().await;
@@ -611,9 +609,9 @@ async fn bootstrap(backend: &AppBackend) -> IpcResponse {
             "totalMemoryGb": auto_profile.total_memory_gb,
             "engineProfileTier": auto_profile.profile_tier,
         },
-        "state": state,
+        "state": state.as_ref(),
         "appSettings": app_settings,
-        "latestBackgroundScan": latest_bg,
+        "latestBackgroundScan": latest_bg.as_deref().or(state.last_scan_snapshot.as_ref()),
         "updateInstallStatus": update_status,
         "pendingScans": pending_scans,
     }))
@@ -663,7 +661,7 @@ async fn onboarding_replay(backend: &AppBackend) -> IpcResponse {
 }
 
 async fn scan_start(backend: &AppBackend, payload: &Value) -> IpcResponse {
-    let state = match backend.store.load_state().await {
+    let state = match backend.store.shared_state().await {
         Ok(s) => s,
         Err(e) => return IpcResponse::err(500, e.to_string()),
     };
@@ -711,7 +709,7 @@ async fn preview_clean(backend: &AppBackend, payload: &Value) -> IpcResponse {
     if categories.is_empty() {
         return IpcResponse::err(400, "En az bir kategori seçin.");
     }
-    let state = match backend.store.load_state().await {
+    let state = match backend.store.shared_state().await {
         Ok(s) => s,
         Err(e) => return IpcResponse::err(500, e.to_string()),
     };
@@ -750,7 +748,7 @@ async fn clean(backend: &AppBackend, payload: &Value) -> IpcResponse {
     };
     let _op_guard = CriticalOpGuard::enter();
 
-    let state = match backend.store.load_state().await {
+    let state = match backend.store.shared_state().await {
         Ok(s) => s,
         Err(e) => return IpcResponse::err(500, e.to_string()),
     };
@@ -1253,28 +1251,24 @@ async fn run_schedule(backend: &AppBackend, id: &str) -> IpcResponse {
         Err(sweeper_core::SweeperError::NotFound(msg)) => return IpcResponse::err(404, msg),
         Err(e) => return IpcResponse::err(500, e.to_string()),
     };
-    let state = match backend.store.load_state().await {
+    let state = match backend.store.shared_state().await {
         Ok(s) => s,
         Err(e) => return IpcResponse::err(500, e.to_string()),
     };
-    let scan_result = backend
-        .daemon
-        .get_latest_scan()
-        .await
-        .or_else(|| state.last_scan_snapshot.clone());
+    let scan_result = backend.daemon.shared_latest_scan().await;
 
     IpcResponse::ok(json!({
         "schedule": schedule,
         "report": report,
         "schedules": state.schedules,
         "reports": state.reports,
-        "scanResult": scan_result,
+        "scanResult": scan_result.as_deref().or(state.last_scan_snapshot.as_ref()),
         "backgroundScan": state.background_scan,
     }))
 }
 
 async fn updater_check(backend: &AppBackend, payload: &Value) -> IpcResponse {
-    let state = match backend.store.load_state().await {
+    let state = match backend.store.shared_state().await {
         Ok(s) => s,
         Err(e) => return IpcResponse::err(500, e.to_string()),
     };
@@ -1308,7 +1302,7 @@ async fn updater_check(backend: &AppBackend, payload: &Value) -> IpcResponse {
 
 async fn updater_install(backend: &AppBackend) -> IpcResponse {
     let _op_guard = CriticalOpGuard::enter();
-    let state = match backend.store.load_state().await {
+    let state = match backend.store.shared_state().await {
         Ok(s) => s,
         Err(e) => return IpcResponse::err(500, e.to_string()),
     };
@@ -1387,8 +1381,8 @@ async fn update_settings(backend: &AppBackend, payload: &Value) -> IpcResponse {
         }
     }
 
-    match backend.store.load_state().await {
-        Ok(state) => IpcResponse::ok(json!({ "state": state })),
+    match backend.store.shared_state().await {
+        Ok(state) => IpcResponse::ok(json!({ "state": state.as_ref() })),
         Err(e) => IpcResponse::err(500, e.to_string()),
     }
 }
@@ -1602,14 +1596,11 @@ fn scope_scan_junk_bytes_to_drive(
 }
 
 async fn telemetry_get(backend: &AppBackend) -> IpcResponse {
-    let scan_opt = match backend.daemon.get_latest_scan().await {
-        Some(s) => Some(s),
-        None => backend
-            .store
-            .load_state()
-            .await
-            .ok()
-            .and_then(|s| s.last_scan_snapshot),
+    let latest = backend.daemon.shared_latest_scan().await;
+    let fallback = if latest.is_none() {
+        backend.store.shared_state().await.ok()
+    } else {
+        None
     };
     let sys_root = get_system_drive_root();
     let sys_drive_str = sys_root.to_string_lossy();
@@ -1618,8 +1609,9 @@ async fn telemetry_get(backend: &AppBackend) -> IpcResponse {
     } else {
         "C:".to_string()
     };
-    let junk_bytes = scan_opt
-        .as_ref()
+    let junk_bytes = latest
+        .as_deref()
+        .or_else(|| fallback.as_ref()?.last_scan_snapshot.as_ref())
         .map(|s| scope_scan_junk_bytes_to_drive(s, &drive_letter))
         .unwrap_or(0);
     let startup_count = cached_startup_count_async().await;
@@ -1629,18 +1621,20 @@ async fn telemetry_get(backend: &AppBackend) -> IpcResponse {
 async fn reports_summary(
     backend: &AppBackend,
     period: &str,
+    kind: Option<&str>,
     offset: usize,
     limit: Option<usize>,
 ) -> IpcResponse {
-    let state = match backend.store.load_state().await {
+    let state = match backend.store.shared_state().await {
         Ok(s) => s,
         Err(e) => return IpcResponse::err(500, e.to_string()),
     };
     let history = sw_programs::list_uninstall_history().await;
-    to_value(sw_reports::build_reports_summary_paged(
+    to_value(sw_reports::build_reports_summary_filtered(
         &state.reports,
         &history,
         period,
+        kind,
         offset,
         limit.or(Some(200)),
     ))
@@ -2590,9 +2584,9 @@ async fn tools_autorun_toggle(payload: &Value) -> IpcResponse {
 async fn backups_list(backend: &AppBackend) -> IpcResponse {
     let cfg = backend
         .store
-        .load_state()
+        .shared_state()
         .await
-        .map(|s| s.backup_config)
+        .map(|s| s.backup_config.clone())
         .unwrap_or_default();
     to_value(sw_backup::list_backups(cfg).await)
 }
@@ -2608,9 +2602,9 @@ async fn backups_create(backend: &AppBackend, payload: &Value) -> IpcResponse {
         .unwrap_or("registry");
     let cfg = backend
         .store
-        .load_state()
+        .shared_state()
         .await
-        .map(|s| s.backup_config)
+        .map(|s| s.backup_config.clone())
         .unwrap_or_default();
     match sw_backup::create_snapshot(name, kind, cfg.auto_restore_point).await {
         Ok(snapshot) => {
@@ -2713,9 +2707,9 @@ async fn backups_prune(backend: &AppBackend, payload: &Value) -> IpcResponse {
         .unwrap_or(5) as usize;
     let cfg = backend
         .store
-        .load_state()
+        .shared_state()
         .await
-        .map(|s| s.backup_config)
+        .map(|s| s.backup_config.clone())
         .unwrap_or_default();
     match sw_backup::prune_old_backups(keep_count, cfg).await {
         Ok(overview) => to_value(overview),
@@ -2728,9 +2722,9 @@ async fn backups_delete(backend: &AppBackend, id: &str) -> IpcResponse {
         Ok(()) => {
             let cfg = backend
                 .store
-                .load_state()
+                .shared_state()
                 .await
-                .map(|s| s.backup_config)
+                .map(|s| s.backup_config.clone())
                 .unwrap_or_default();
             let overview = sw_backup::list_backups(cfg).await;
             IpcResponse::ok(json!({ "deleted": true, "id": id, "overview": overview }))
@@ -2746,11 +2740,13 @@ async fn backups_preview(id: &str) -> IpcResponse {
     const MAX_PREVIEW_KEYS: usize = 250;
     match sw_backup::preview_snapshot_keys(id).await {
         Ok(all_keys) => {
-            let truncated = all_keys.len() > MAX_PREVIEW_KEYS;
+            let total_keys = all_keys.len();
+            let truncated = total_keys > MAX_PREVIEW_KEYS;
             let keys: Vec<String> = all_keys.into_iter().take(MAX_PREVIEW_KEYS).collect();
             IpcResponse::ok(json!({
                 "id": id,
                 "keys": keys,
+                "totalKeys": total_keys,
                 "truncated": truncated,
             }))
         }
@@ -2862,11 +2858,11 @@ async fn app_settings_reset(backend: &AppBackend) -> IpcResponse {
                     ..Default::default()
                 })
                 .await;
-            let updated_state = backend.store.load_state().await.ok();
+            let updated_state = backend.store.shared_state().await.ok();
             IpcResponse::ok(json!({
                 "settings": saved,
                 "settingsPath": sw_settings::display_settings_path(),
-                "state": updated_state,
+                "state": updated_state.as_deref(),
             }))
         }
         Err(e) => IpcResponse::err(500, e.to_string()),

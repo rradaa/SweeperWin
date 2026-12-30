@@ -21,13 +21,17 @@ export const DEFAULT_APPEARANCE = {
 
 const STORAGE_KEY = 'sweeperwin_appearance';
 
-export function normalizeHex(raw) {
+export function parseStrictHex(raw) {
   const s = String(raw || '').trim();
   const body = s.startsWith('#') ? s.slice(1) : s;
   if (/^[0-9a-fA-F]{6}$/.test(body)) {
     return `#${body.toUpperCase()}`;
   }
-  return DEFAULT_APPEARANCE.accentColor;
+  return null;
+}
+
+export function normalizeHex(raw) {
+  return parseStrictHex(raw) ?? DEFAULT_APPEARANCE.accentColor;
 }
 
 function hexToRgb(hex) {

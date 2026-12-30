@@ -104,6 +104,8 @@ export function renderScheduler(container) {
   const schedules = state.appState?.schedules || [];
   const nextActive = getNextActiveSchedule(schedules);
   const isTopRunning = Boolean(nextActive && runningScheduleIds.has(nextActive.id));
+  const isTopDeleting = Boolean(nextActive && deletingScheduleIds.has(nextActive.id));
+  const topRunDisabled = !nextActive || isTopRunning || isTopDeleting;
 
   const pillCls = (val) =>
     selectedCadence === val
@@ -175,9 +177,9 @@ export function renderScheduler(container) {
           </div>
           <p class="relative z-10 font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Zamanlanmış görevler SweeperWin açıkken veya sistem tepsisinde çalışır. "Boştayken" kuralı 5+ dk kullanıcı etkileşimi olmadığında tetiklenir.</p>
 
-          <button id="btn-run-now" type="button" ${!nextActive || isTopRunning ? 'disabled' : ''} class="relative z-10 w-full inline-flex items-center justify-center gap-sm px-xl py-md rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary hover:opacity-90 transition-opacity duration-state-change ${!nextActive || isTopRunning ? 'opacity-50' : ''}">
+          <button id="btn-run-now" type="button" ${topRunDisabled ? 'disabled' : ''} class="relative z-10 w-full inline-flex items-center justify-center gap-sm px-xl py-md rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary hover:opacity-90 transition-opacity duration-state-change ${topRunDisabled ? 'opacity-50' : ''}">
             ${icons.play('w-4 h-4')}
-            <span id="btn-run-now-label" class="font-label text-label-lg">${isTopRunning ? 'Çalıştırılıyor...' : 'Şimdi Çalıştır'}</span>
+            <span id="btn-run-now-label" class="font-label text-label-lg">${isTopRunning ? 'Çalıştırılıyor...' : (isTopDeleting ? 'Siliniyor...' : 'Şimdi Çalıştır')}</span>
           </button>
         </div>
 
@@ -265,10 +267,15 @@ export function renderScheduler(container) {
   });
   document.getElementById('rule-scope')?.addEventListener('change', (e) => {
     draftScope = e.target.value;
+    const nameInput = document.getElementById('rule-name');
+    if (nameInput) nameInput.placeholder = draftScope;
   });
-  document.getElementById('rule-time')?.addEventListener('change', (e) => {
-    if (e.target.value) draftTime = e.target.value;
-  });
+  const timeInput = document.getElementById('rule-time');
+  const syncDraftTime = (e) => {
+    draftTime = e.target.value;
+  };
+  timeInput?.addEventListener('input', syncDraftTime);
+  timeInput?.addEventListener('change', syncDraftTime);
   document.getElementById('rule-dow')?.addEventListener('change', (e) => {
     draftDayOfWeek = Number(e.target.value) || 0;
   });
@@ -286,10 +293,11 @@ export function renderScheduler(container) {
   document.getElementById('btn-add-rule')?.addEventListener('click', async () => {
     if (addingRule) return;
     const scopeName = document.getElementById('rule-scope')?.value || draftScope || 'Önbellek & Geçici';
+    const timeEl = document.getElementById('rule-time');
     const rawTime = selectedCadence === 'on_idle'
       ? '03:00'
-      : (document.getElementById('rule-time')?.value || draftTime || '03:00').trim();
-    if (selectedCadence !== 'on_idle' && !/^\d{2}:\d{2}$/.test(rawTime)) {
+      : String(timeEl ? timeEl.value : draftTime).trim();
+    if (selectedCadence !== 'on_idle' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(rawTime)) {
       showToast('Geçerli bir saat (SS:DD) seçin.', 'error');
       return;
     }
@@ -319,19 +327,41 @@ export function renderScheduler(container) {
       return;
     }
 
+    const submittedDraftName = document.getElementById('rule-name')?.value ?? draftName;
     addingRule = true;
     renderScheduler(container);
     try {
       const res = await api.createSchedule(payload);
       if (state.appState) state.appState.schedules = res.schedules;
-      draftName = '';
+      const currentDraft = document.getElementById('rule-name')?.value ?? draftName;
+      if (currentDraft === submittedDraftName) {
+        draftName = '';
+      } else {
+        draftName = currentDraft;
+      }
       showToast('Zamanlanmış görev eklendi.', 'success');
     } catch (err) {
       showToast(err?.message || 'Görev eklenemedi.', 'error');
     } finally {
       addingRule = false;
       const activeRoot = getActiveRoot(container);
-      if (state.activeView === 'scheduler' && activeRoot) renderScheduler(activeRoot);
+      if (state.activeView === 'scheduler' && activeRoot) {
+        const focusedName = document.activeElement?.id === 'rule-name' ? document.activeElement : null;
+        const selStart = focusedName?.selectionStart ?? null;
+        const selEnd = focusedName?.selectionEnd ?? null;
+        renderScheduler(activeRoot);
+        if (focusedName) {
+          const nextNameInput = document.getElementById('rule-name');
+          if (nextNameInput) {
+            nextNameInput.focus();
+            if (selStart !== null && selEnd !== null) {
+              try {
+                nextNameInput.setSelectionRange(selStart, selEnd);
+              } catch (_) {}
+            }
+          }
+        }
+      }
     }
   });
 
@@ -346,7 +376,13 @@ export function renderScheduler(container) {
         state.appState.schedules = res.schedules;
         state.appState.reports = res.reports;
       }
-      if (res.scanResult) state.scanResult = res.scanResult;
+      if (res.scanResult !== null && res.scanResult !== undefined) {
+        state.scanResult = res.scanResult;
+        state.dashboardScanInvalidated = false;
+        if (state.dashboardResult?.offerRescan) {
+          state.dashboardResult = null;
+        }
+      }
       notifyDataMutated();
       showToast(`"${sched.name}" çalıştırıldı.`, 'success');
     } catch (err) {

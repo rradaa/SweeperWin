@@ -417,6 +417,15 @@ html[data-theme="mavi"] select optgroup {
   color: #F1F5F9;
 }
 
+/* Programs view fills the viewport height cleanly without bottom gap */
+#app[data-active-view="programs"] .sw-ambient {
+  height: 100vh;
+  overflow-y: auto;
+}
+#app[data-active-view="programs"] #view-root {
+  padding-bottom: var(--spacing-md);
+}
+
 /* Long list rendering optimization */
 .sw-row-opt {
   content-visibility: auto;

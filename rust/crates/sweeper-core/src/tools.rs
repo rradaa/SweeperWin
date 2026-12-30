@@ -544,7 +544,7 @@ pub fn scan_duplicates_in_roots_cancellable(
         if paths.len() > 1 {
             // Deterministically place the most likely original file first (penalize copy suffixes,
             // then prefer shorter paths, then lexicographical order).
-            paths.sort_by_key(|p| {
+            paths.sort_by_cached_key(|p| {
                 let name = Path::new(p)
                     .file_name()
                     .and_then(|n| n.to_str())

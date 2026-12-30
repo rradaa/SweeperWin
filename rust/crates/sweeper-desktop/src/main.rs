@@ -687,7 +687,7 @@ fn main() -> anyhow::Result<()> {
             let exit_flag = Arc::clone(&is_quitting_setup);
             tauri::async_runtime::spawn(async move {
                 let _ = ensure_sandbox_initialized().await;
-                let _ = init_store.load_state().await;
+                let _ = init_store.shared_state().await;
                 let exit_hook = Arc::new(move || {
                     drain_and_exit(&exit_handle, &exit_flag);
                 });

@@ -1,7 +1,7 @@
 {
   "name": "sweeperwin",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Local-first Windows uninstaller with automated leftover scanning, Hunter Mode, system cleanup tools, secure file shredder, and theme customization (Rust + Tauri v2).",
   "author": "rradaa",
   "license": "MIT",

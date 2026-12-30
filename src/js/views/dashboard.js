@@ -20,6 +20,7 @@ import {
 let telemetryError = false;
 let telemetryLoading = false;
 let telemetrySeq = 0;
+let prefSaveSeq = 0;
 
 // Maps the 4 sculptural dashboard tiles to backend JunkCategoryIds
 const TILE_DEFS = [
@@ -174,7 +175,9 @@ function computeDashboardModel() {
       if (Number.isNaN(tb)) return -1;
       return ta - tb;
     })[0];
-  const schedLabel = nextSched ? `${nextSched.timeOfDay}` : 'Planlanmış görev yok';
+  const schedLabel = nextSched
+    ? (nextSched.cadence === 'on_idle' ? 'Boştayken' : `${nextSched.timeOfDay || '03:00'}`)
+    : 'Planlanmış görev yok';
   const lastCleanLabel = lastReport ? formatBytes(lastReport.totalBytesFreed) : '—';
 
   const memUsedPct = mem
@@ -348,7 +351,9 @@ function updateDashboardInPlace(container) {
 
   if (rescanBtn) {
     const showSecondaryRescan = primaryMode === 'review';
+    rescanBtn.hidden = !showSecondaryRescan;
     rescanBtn.classList.toggle('hidden', !showSecondaryRescan);
+    rescanBtn.classList.toggle('inline-flex', showSecondaryRescan);
     rescanBtn.disabled = isScanning || isCleaning;
     if (rescanLbl) rescanLbl.textContent = isScanning ? 'Taranıyor...' : 'Yeniden tara';
   }
@@ -594,10 +599,10 @@ async function executeConfirmedClean(container) {
     if (scanRefreshFailed) notes.push('Tarama özeti yenilenemedi');
 
     state.dashboardResult = {
-      kind: warnings.length > 0 ? 'warning' : 'success',
+      kind: warnings.length > 0 || errors > 0 ? 'warning' : 'success',
       title: removed > 0 || freed > 0
         ? `${removed} dosya temizlendi (${formatBytes(freed)})`
-        : 'Temizlik tamamlandı',
+        : (errors > 0 ? 'Hiçbir dosya temizlenemedi' : 'Temizlik tamamlandı'),
       detail: notes.join(' • '),
       offerRescan: scanRefreshFailed || state.dashboardScanInvalidated,
     };
@@ -711,7 +716,7 @@ export function renderDashboard(container) {
             <span id="btn-hero-primary-label" class="font-label text-label-lg">Tara</span>
           </button>
 
-          <button id="btn-rescan" type="button" class="hidden inline-flex items-center gap-sm px-xl py-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-highest transition-colors duration-state-change">
+          <button id="btn-rescan" type="button" hidden class="hidden items-center gap-sm px-xl py-md rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-highest transition-colors duration-state-change">
             ${icons.refresh('w-4 h-4')}
             <span id="btn-rescan-label" class="font-label text-label-lg">Yeniden tara</span>
           </button>
@@ -830,16 +835,31 @@ export function renderDashboard(container) {
       const def = TILE_DEFS.find((d) => d.key === key);
       if (!def) return;
       const tState = getTileSelectionState(def.ids, state.selectedCategories);
+      const prevSelected = Array.from(state.selectedCategories);
+      const mySeq = ++prefSaveSeq;
       for (const id of def.ids) {
         if (tState.nextSelected) state.selectedCategories.add(id);
         else state.selectedCategories.delete(id);
       }
+      const nextSelectedIds = getSelectedCategoryIds();
       // Close inline review if category selection changed
       closeReviewPanel();
       updateDashboardInPlace(container);
       api.saveSettings({
-        preferences: { selectedCategories: getSelectedCategoryIds() },
-      }).catch(() => {});
+        preferences: { selectedCategories: nextSelectedIds },
+      })
+        .then(() => {
+          if (mySeq === prefSaveSeq && state.appState?.preferences) {
+            state.appState.preferences.selectedCategories = nextSelectedIds;
+          }
+        })
+        .catch((err) => {
+          if (mySeq !== prefSaveSeq) return;
+          state.selectedCategories = new Set(prevSelected);
+          closeReviewPanel();
+          if (state.activeView === 'dashboard') updateDashboardInPlace(container);
+          showToast(err?.message || 'Kategori tercihi kaydedilemedi.', 'error');
+        });
     });
   });
 
@@ -891,7 +911,28 @@ export function renderDashboard(container) {
     isBoosting = true;
     updateDashboardInPlace(container);
     try {
-      await api.boostRam();
+      const res = await api.boostRam();
+      if (Number.isFinite(Number(res?.afterUsedGb))) {
+        const afterUsedGb = Number(res.afterUsedGb);
+        const totalGb = Number(res.totalGb);
+        const prevMem = state.telemetry?.memory || {};
+        const resolvedTotalGb = Number.isFinite(totalGb) && totalGb > 0
+          ? totalGb
+          : (Number(prevMem.totalGb) || 0);
+        const usedPercent = resolvedTotalGb > 0
+          ? Math.max(0, Math.min(100, Math.round((afterUsedGb / resolvedTotalGb) * 100)))
+          : (prevMem.usedPercent ?? 0);
+        state.telemetry = {
+          ...(state.telemetry || {}),
+          memory: {
+            ...prevMem,
+            usedGb: afterUsedGb,
+            totalGb: resolvedTotalGb,
+            usedPercent,
+          },
+        };
+        telemetryError = false;
+      }
       showToast('Bellek optimizasyonu tamamlandı.', 'success');
       void fetchTelemetryGuarded(container, true);
     } catch (err) {

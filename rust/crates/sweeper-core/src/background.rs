@@ -40,7 +40,7 @@ pub type DataMutatedCallback = Arc<dyn Fn() + Send + Sync>;
 pub struct BackgroundDaemon {
     store: Arc<AppStore>,
     approved_files: Arc<UserApprovedFiles>,
-    latest_scan: RwLock<Option<DeepScanResult>>,
+    latest_scan: RwLock<Option<Arc<DeepScanResult>>>,
     scan_lock: Mutex<()>,
     schedule_lock: Mutex<()>,
     cleanup_op_lock: Arc<Mutex<()>>,
@@ -85,18 +85,22 @@ impl BackgroundDaemon {
     }
 
     pub async fn get_latest_scan(&self) -> Option<DeepScanResult> {
+        self.shared_latest_scan().await.as_deref().cloned()
+    }
+
+    pub async fn shared_latest_scan(&self) -> Option<Arc<DeepScanResult>> {
         self.latest_scan.read().await.clone()
     }
 
     pub async fn set_latest_scan(&self, scan: Option<DeepScanResult>) {
-        *self.latest_scan.write().await = scan;
+        *self.latest_scan.write().await = scan.map(Arc::new);
     }
 
     pub async fn refresh_and_persist_scan_snapshot(
         &self,
         mode: ScanMode,
     ) -> Result<(DeepScanResult, BackgroundScanConfig)> {
-        let state = self.store.load_state().await?;
+        let state = self.store.shared_state().await?;
         let refreshed = run_deep_scan(DeepScanParams {
             mode,
             category_ids: None,
@@ -140,7 +144,7 @@ impl BackgroundDaemon {
                 "Manuel temizlik sürerken arka plan taraması ertelendi.".into(),
             ));
         };
-        let state = self.store.load_state().await?;
+        let state = self.store.shared_state().await?;
 
         let scan_result = run_deep_scan(DeepScanParams {
             mode: ScanMode::Background,
@@ -236,7 +240,7 @@ impl BackgroundDaemon {
             ));
         };
         let _op_guard = crate::CriticalOpGuard::enter();
-        let state = self.store.load_state().await?;
+        let state = self.store.shared_state().await?;
         let schedule = state
             .schedules
             .iter()
@@ -389,7 +393,7 @@ impl BackgroundDaemon {
         let daemon = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            if let Ok(state) = daemon.store.load_state().await {
+            if let Ok(state) = daemon.store.shared_state().await {
                 if state.background_scan.enabled {
                     let now = Utc::now();
                     let interval_mins = state.background_scan.interval_minutes.max(5) as i64;
@@ -455,7 +459,7 @@ impl BackgroundDaemon {
             jumped
         };
 
-        let state = self.store.load_state().await?;
+        let state = self.store.shared_state().await?;
 
         if state.background_scan.enabled {
             let interval_mins = state.background_scan.interval_minutes.max(5) as i64;

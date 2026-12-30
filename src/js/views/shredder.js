@@ -39,6 +39,10 @@ let selectedAlgo = 'dod_3pass';
 const removingRelPaths = new Set();
 let lastFailureByPath = new Map();
 
+function getShredFailureKey(entry) {
+  return entry?.displayPath || entry?.fileName || '';
+}
+
 function getActiveRoot(container) {
   if (container && container.isConnected) return container;
   return document.getElementById('view-root');
@@ -48,7 +52,9 @@ export function renderShredder(container) {
   const queue = state.shredQueue || [];
   const totalBytes = queue.reduce((acc, item) => acc + (Number(item.sizeBytes) || 0), 0);
   const algo = ALGO_META[selectedAlgo] || ALGO_META.dod_3pass;
-  const controlsLocked = isShredding || isPicking;
+  const isRemovingAny = removingRelPaths.size > 0;
+  const controlsLocked = isShredding || isPicking || isRemovingAny;
+  const shredDisabled = queue.length === 0 || isShredding || isPicking || isRemovingAny;
 
   const algoPill = (id, label) => {
     const active = selectedAlgo === id;
@@ -66,7 +72,7 @@ export function renderShredder(container) {
     queue.length === 0
       ? `<tr><td colspan="4" class="px-lg py-xl text-center font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Parçalama kuyruğu boş</td></tr>`
       : queue.map((item) => {
-          const failureMsg = lastFailureByPath.get(item.displayPath) || lastFailureByPath.get(item.fileName) || null;
+          const failureMsg = lastFailureByPath.get(getShredFailureKey(item)) || null;
           const isRemovingThis = removingRelPaths.has(item.relativePath);
           const rmDisabled = isShredding || isRemovingThis;
           const statusBadge = failureMsg
@@ -145,9 +151,9 @@ export function renderShredder(container) {
             <p class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Not: SSD/NVMe disklerde aşınma dengeleme (wear-leveling) ve TRIM nedeniyle çoklu üzerine yazma tüm fiziksel bellek hücrelerinin silinmesini garanti etmez.</p>
           </div>
 
-          <button id="btn-shred-now" type="button" ${queue.length === 0 || isShredding ? 'disabled' : ''} class="w-full inline-flex items-center justify-center gap-sm px-xl py-md rounded-full bg-destructive text-on-destructive hover:opacity-90 transition-opacity duration-state-change ${queue.length === 0 || isShredding ? 'opacity-50' : ''}">
+          <button id="btn-shred-now" type="button" ${shredDisabled ? 'disabled' : ''} class="w-full inline-flex items-center justify-center gap-sm px-xl py-md rounded-full bg-destructive text-on-destructive hover:opacity-90 transition-opacity duration-state-change ${shredDisabled ? 'opacity-50' : ''}">
             ${icons.trashFull('w-4 h-4')}
-            <span class="font-label text-label-lg">${isShredding ? 'Parçalanıyor...' : `Kalıcı Olarak Parçala (${queue.length})`}</span>
+            <span class="font-label text-label-lg">${isShredding ? 'Parçalanıyor...' : (isRemovingAny ? 'Kuyruk güncelleniyor...' : `Kalıcı Olarak Parçala (${queue.length})`)}</span>
           </button>
         </div>
       </section>
@@ -170,7 +176,7 @@ export function renderShredder(container) {
                   <th scope="col" class="px-lg py-md text-right font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Çıkar</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-light-outline-variant/40 dark:divide-dark-outline-variant/60">
+              <tbody data-shred-queue class="divide-y divide-light-outline-variant/40 dark:divide-dark-outline-variant/60">
                 ${rowsHtml}
               </tbody>
             </table>
@@ -242,33 +248,32 @@ export function renderShredder(container) {
     });
   });
 
-  container.querySelectorAll('[data-shred-rm]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const rel = btn.getAttribute('data-shred-rm');
-      if (!rel || isShredding || removingRelPaths.has(rel)) return;
-      const targetItem = queue.find((it) => it.relativePath === rel);
-      removingRelPaths.add(rel);
-      renderShredder(container);
-      try {
-        const res = await api.removePickedShredFile(rel);
-        const nextFiles = res?.files || [];
-        state.shredQueue = nextFiles;
-        if (targetItem) {
-          lastFailureByPath.delete(targetItem.displayPath);
-          lastFailureByPath.delete(targetItem.fileName);
-        }
-        const stillExists = nextFiles.some((it) => it.relativePath === rel);
-        if (stillExists && targetItem?.source === 'shred_queue') {
-          showToast('Bu dosya ShredQueue klasöründe diskte bulunduğu için kuyruktan çıkarılamaz; klasörü açıp taşıyabilirsiniz.', 'info');
-        }
-      } catch (err) {
-        showToast(err?.message || 'Dosya çıkarılamadı.', 'error');
-      } finally {
-        removingRelPaths.delete(rel);
-        const activeRoot = getActiveRoot(container);
-        if (state.activeView === 'shredder' && activeRoot) renderShredder(activeRoot);
+  container.querySelector('[data-shred-queue]')?.addEventListener('click', async (event) => {
+    const btn = event.target.closest('[data-shred-rm]');
+    if (!btn || btn.disabled) return;
+    const rel = btn.getAttribute('data-shred-rm');
+    if (!rel || isShredding || removingRelPaths.has(rel)) return;
+    const targetItem = queue.find((it) => it.relativePath === rel);
+    removingRelPaths.add(rel);
+    renderShredder(container);
+    try {
+      const res = await api.removePickedShredFile(rel);
+      const nextFiles = res?.files || [];
+      state.shredQueue = nextFiles;
+      if (targetItem) {
+        lastFailureByPath.delete(getShredFailureKey(targetItem));
       }
-    });
+      const stillExists = nextFiles.some((it) => it.relativePath === rel);
+      if (stillExists && targetItem?.source === 'shred_queue') {
+        showToast('Bu dosya ShredQueue klasöründe diskte bulunduğu için kuyruktan çıkarılamaz; klasörü açıp taşıyabilirsiniz.', 'info');
+      }
+    } catch (err) {
+      showToast(err?.message || 'Dosya çıkarılamadı.', 'error');
+    } finally {
+      removingRelPaths.delete(rel);
+      const activeRoot = getActiveRoot(container);
+      if (state.activeView === 'shredder' && activeRoot) renderShredder(activeRoot);
+    }
   });
 
   container.querySelectorAll('[data-shred-algo]').forEach((btn) => {
@@ -280,27 +285,41 @@ export function renderShredder(container) {
   });
 
   document.getElementById('btn-shred-now')?.addEventListener('click', async () => {
-    if (queue.length === 0 || isShredding) return;
+    const currentQueue = state.shredQueue || [];
+    if (currentQueue.length === 0 || isShredding || isPicking || removingRelPaths.size > 0) return;
+    const currentBytes = currentQueue.reduce((acc, item) => acc + (Number(item.sizeBytes) || 0), 0);
     const confirmed = window.confirm(
-      `${queue.length} öğe (${formatBytes(totalBytes)}) ${algo.title} yöntemiyle KALICI olarak parçalanacak.\n\nBu işlem geri alınamaz. Devam etmek istiyor musunuz?`,
+      `${currentQueue.length} öğe (${formatBytes(currentBytes)}) ${algo.title} yöntemiyle KALICI olarak parçalanacak.\n\nBu işlem geri alınamaz. Devam etmek istiyor musunuz?`,
     );
     if (!confirmed) return;
     isShredding = true;
     lastFailureByPath = new Map();
     renderShredder(container);
     try {
-      const rels = queue.map((f) => f.relativePath);
+      const rels = currentQueue.map((f) => f.relativePath);
       const res = await api.executeShred(rels, selectedAlgo);
       state.shredQueue = res.remainingFiles || [];
-      if (state.appState) state.appState.reports = res.reports;
+      if (state.appState) {
+        if (Array.isArray(res.reports)) state.appState.reports = res.reports;
+        if (res.backgroundScan !== null && res.backgroundScan !== undefined) {
+          state.appState.backgroundScan = res.backgroundScan;
+        }
+      }
+      if (res.scanResult !== null && res.scanResult !== undefined) {
+        state.scanResult = res.scanResult;
+        state.dashboardScanInvalidated = false;
+        if (state.dashboardResult?.offerRescan) {
+          state.dashboardResult = null;
+        }
+      }
       notifyDataMutated();
 
       const results = Array.isArray(res?.job?.results) ? res.job.results : [];
       const failed = results.filter((r) => !r.success);
       for (const f of failed) {
         const reason = f.error || 'Dosya kilitli veya erişim reddedildi.';
-        if (f.displayPath) lastFailureByPath.set(f.displayPath, reason);
-        if (f.fileName) lastFailureByPath.set(f.fileName, reason);
+        const key = getShredFailureKey(f);
+        if (key) lastFailureByPath.set(key, reason);
       }
 
       const destroyedCount = Number(res.job?.totalFilesShredded) || 0;
