@@ -42,8 +42,6 @@ export const state = {
     'browser_cache',
     'windows_update',
   ]),
-  tourActive: false,
-  tourStep: 0,
   toast: null,
   pendingScans: [],
   pendingBannerDismissed: false,

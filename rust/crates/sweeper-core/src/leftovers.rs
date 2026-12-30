@@ -21,6 +21,7 @@ pub(crate) mod identity;
 pub mod jobs;
 mod policy;
 pub mod providers;
+pub mod registry;
 #[cfg(test)]
 mod tests;
 use jobs::Job;
@@ -38,6 +39,16 @@ use std::time::Instant;
 pub enum Hive {
     Hkcu,
     Hklm,
+    Hku,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessView {
+    #[default]
+    Native,
+    X86,
+    X64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -59,8 +70,14 @@ pub struct FileId {
 #[serde(rename_all = "camelCase")]
 pub struct RegKeyId {
     pub hive: Hive,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sid: Option<String>,
     pub view: View,
+    #[serde(default)]
+    pub access_view: AccessView,
     pub subkey: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subkey_utf16: Vec<Vec<u16>>,
 }
 
 impl RegKeyId {
@@ -68,20 +85,31 @@ impl RegKeyId {
     /// Never folds `WOW6432Node` twice; maps it to `View::X86` with the normalized subkey.
     pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
-        let (hive, rest) = if let Some(tail) = trimmed
+        let (hive, sid, rest) = if let Some(tail) = trimmed
             .strip_prefix("HKCU:\\")
             .or_else(|| trimmed.strip_prefix("hkcu:\\"))
             .or_else(|| trimmed.strip_prefix("HKCU\\"))
             .or_else(|| trimmed.strip_prefix("hkcu\\"))
         {
-            (Hive::Hkcu, tail)
+            (Hive::Hkcu, None, tail)
         } else if let Some(tail) = trimmed
             .strip_prefix("HKLM:\\")
             .or_else(|| trimmed.strip_prefix("hklm:\\"))
             .or_else(|| trimmed.strip_prefix("HKLM\\"))
             .or_else(|| trimmed.strip_prefix("hklm\\"))
         {
-            (Hive::Hklm, tail)
+            (Hive::Hklm, None, tail)
+        } else if let Some(tail) = trimmed
+            .strip_prefix("HKU:\\")
+            .or_else(|| trimmed.strip_prefix("hku:\\"))
+            .or_else(|| trimmed.strip_prefix("HKU\\"))
+            .or_else(|| trimmed.strip_prefix("hku\\"))
+        {
+            let (s, rem) = tail.split_once('\\')?;
+            if s.is_empty() {
+                return None;
+            }
+            (Hive::Hku, Some(s.to_string()), rem)
         } else {
             return None;
         };
@@ -93,37 +121,73 @@ impl RegKeyId {
         if let Some(after) = lower.strip_prefix("software\\wow6432node\\") {
             let start = norm.len().saturating_sub(after.len());
             let tail = norm.get(start..)?;
+            let subkey = format!(r"SOFTWARE\{tail}");
+            let subkey_utf16 = subkey.split('\\').map(|s| s.encode_utf16().collect()).collect();
             return Some(Self {
                 hive,
+                sid,
                 view: View::X86,
-                subkey: format!(r"SOFTWARE\{tail}"),
+                access_view: AccessView::X86,
+                subkey,
+                subkey_utf16,
             });
         }
         if let Some(after) = lower.strip_prefix("software\\classes\\wow6432node\\") {
             let start = norm.len().saturating_sub(after.len());
             let tail = norm.get(start..)?;
+            let subkey = format!(r"SOFTWARE\Classes\{tail}");
+            let subkey_utf16 = subkey.split('\\').map(|s| s.encode_utf16().collect()).collect();
             return Some(Self {
                 hive,
+                sid,
                 view: View::X86,
-                subkey: format!(r"SOFTWARE\Classes\{tail}"),
+                access_view: AccessView::X86,
+                subkey,
+                subkey_utf16,
             });
         }
-        let view = if hive == Hive::Hkcu {
-            View::Shared
+        let (view, access_view) = if hive == Hive::Hkcu || hive == Hive::Hku {
+            (View::Shared, AccessView::Native)
         } else {
-            View::X64
+            (View::X64, AccessView::X64)
         };
+        let subkey_utf16 = norm.split('\\').map(|s| s.encode_utf16().collect()).collect();
         Some(Self {
             hive,
+            sid,
             view,
+            access_view,
             subkey: norm,
+            subkey_utf16,
         })
     }
 
+    pub fn new_simple(hive: Hive, view: View, subkey: impl Into<String>) -> Self {
+        let subkey = subkey.into();
+        let access_view = match view {
+            View::X86 => AccessView::X86,
+            View::X64 => AccessView::X64,
+            View::Shared => AccessView::Native,
+        };
+        let subkey_utf16 = subkey.split('\\').filter(|s| !s.is_empty()).map(|s| s.encode_utf16().collect()).collect();
+        Self {
+            hive,
+            sid: None,
+            view,
+            access_view,
+            subkey,
+            subkey_utf16,
+        }
+    }
+
     pub fn display_path(&self) -> String {
-        let hive = match self.hive {
-            Hive::Hkcu => "HKCU",
-            Hive::Hklm => "HKLM",
+        let hive_prefix = match self.hive {
+            Hive::Hkcu => "HKCU".to_string(),
+            Hive::Hklm => "HKLM".to_string(),
+            Hive::Hku => match &self.sid {
+                Some(s) => format!(r"HKU\{s}"),
+                None => "HKU".to_string(),
+            },
         };
         let sub = match (self.hive, self.view) {
             (Hive::Hklm, View::X86) if self.subkey.to_ascii_lowercase().starts_with("software\\") => {
@@ -132,7 +196,7 @@ impl RegKeyId {
             }
             _ => self.subkey.clone(),
         };
-        format!(r"{hive}:\{sub}")
+        format!(r"{hive_prefix}:\{sub}")
     }
 }
 
@@ -373,6 +437,8 @@ pub struct LeftoverItem {
     pub match_detail: String,
     #[serde(default)]
     pub risk_flags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<registry::LeftoverRegistryMeta>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,12 +491,21 @@ pub struct LeftoverScanReport {
     pub issues: Vec<String>,
     #[serde(default)]
     pub coverage: Vec<ProviderResult>,
+    #[serde(default)]
+    pub registry_coverage: Vec<registry::RegistryCoverage>,
+    #[serde(default)]
+    pub registry_total: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_next_cursor: Option<String>,
     pub program_name: String,
     pub level: LeftoverScanLevel,
     pub items: Vec<LeftoverItem>,
     pub total_bytes: u64,
     pub duration_ms: u64,
     pub protected_publishers: Vec<String>,
+    /// Server-side plan binding opaque item IDs to verified targets/digests. Never serialized.
+    #[serde(skip)]
+    pub registry_plan: Option<registry::RegistryPlan>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -448,6 +523,9 @@ pub struct LeftoverCleanRequest {
     pub delete_mode: LeftoverDeleteMode,
     #[serde(default = "default_true")]
     pub schedule_locked_on_reboot: bool,
+    /// Verified server-side plan consumed from a live preview. Never accepted from IPC JSON.
+    #[serde(skip)]
+    pub registry_plan: Option<registry::RegistryPlan>,
 }
 
 fn default_true() -> bool {
@@ -464,6 +542,12 @@ pub struct LeftoverCleanReport {
     pub registry_backup_file: Option<String>,
     #[serde(default)]
     pub registry_backup_aborted: bool,
+    #[serde(default)]
+    pub registry_results: Vec<registry::RegistryItemResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_backup_id: Option<String>,
+    #[serde(default)]
+    pub cancelled: bool,
     #[serde(default)]
     pub verification: Vec<LeftoverVerificationItem>,
 }
@@ -736,6 +820,7 @@ pub fn scan_special_kind_leftovers(req: &LeftoverScanRequest) -> Vec<LeftoverIte
             reason: reason.to_string(),
             match_detail: "Doğrudan paket/eklenti kimliği".into(),
             risk_flags: vec!["Kullanıcı verisi • yalnızca elle seçim".into()],
+        registry: None,
         });
     };
 
@@ -1103,6 +1188,7 @@ fn scan_error_reports(root: &Path, install: &str, binaries: &mut HashSet<String>
                 reason: "Windows hata raporu".into(),
                 match_detail: format!("AppPath = {exe}"),
                 risk_flags: Vec::new(),
+            registry: None,
             })
         }).collect()
 }
@@ -1661,6 +1747,7 @@ fn scan_broken_shortcuts_parallel(
                 reason: "Kırık kısayol (.lnk)".into(),
                 match_detail: format!("Hedef: {target}"),
                 risk_flags: Vec::new(),
+            registry: None,
             })
         })
         .collect();
@@ -1697,6 +1784,7 @@ fn scan_broken_shortcuts_parallel(
                     reason: "Kırık Steam kısayolu (.url)".into(),
                     match_detail: format!("Hedef: steam://rungameid/{app_id}"),
                     risk_flags: Vec::new(),
+                registry: None,
                 })
             })
             .collect();
@@ -1977,6 +2065,7 @@ fn scan_roots(
                     reason: full_reason,
                     match_detail,
                     risk_flags: Vec::new(),
+                registry: None,
                 })
             };
 
@@ -2264,6 +2353,7 @@ fn scan_windows_tasks_native(
                         reason: "Zamanlanmış görev".into(),
                         match_detail: format!("Komut: {expanded}"),
                         risk_flags: Vec::new(),
+                    registry: None,
                     });
                 }
             }
@@ -2319,6 +2409,7 @@ fn scan_windows_extras_native(
             reason: reason.to_string(),
             match_detail,
             risk_flags: Vec::new(),
+        registry: None,
         });
     };
 
@@ -2801,6 +2892,7 @@ fn scan_windows_extras_native(
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 fn delete_registry_item_native(raw_path: &str, expected: Option<[u8; 32]>) -> bool {
     use winreg::enums::{
         HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, KEY_WOW64_32KEY,
@@ -3009,12 +3101,16 @@ pub async fn scan_with_job(
         return LeftoverScanReport {
             issues: job.issues(),
             coverage: job.coverage(),
+            registry_coverage: Vec::new(),
+            registry_total: 0,
+            registry_next_cursor: None,
             program_name: req.program_name,
             level: req.level,
             items: Vec::new(),
             total_bytes: 0,
             duration_ms: start.elapsed().as_millis() as u64,
             protected_publishers: Vec::new(),
+            registry_plan: None,
         };
     }
     let mut candidate = identity::lookup(&req);
@@ -3165,6 +3261,7 @@ pub async fn scan_with_job(
                         reason: "İzleme kaydı".into(),
                         match_detail: "Kurulum izleme günlüğü".into(),
                         risk_flags: Vec::new(),
+                    registry: None,
                     });
                 }
             }
@@ -3203,6 +3300,7 @@ pub async fn scan_with_job(
                             "Update.exe + SquirrelSetup.log".into()
                         },
                         risk_flags: Vec::new(),
+                    registry: None,
                     });
                 }
             }
@@ -3245,6 +3343,7 @@ pub async fn scan_with_job(
                             "Doğrudan kayıtlı InstallLocation".into()
                         },
                         risk_flags: Vec::new(),
+                    registry: None,
                     });
                 }
             }
@@ -3284,6 +3383,7 @@ pub async fn scan_with_job(
                     reason: "İzleme kaydı".into(),
                     match_detail: "Kurulum izleme günlüğü".into(),
                     risk_flags: Vec::new(),
+                registry: None,
                 });
             }
         }
@@ -3421,6 +3521,7 @@ pub async fn scan_with_job(
                                 reason: "Prefetch".into(),
                                 match_detail: "Çalıştırma önbelleği (*.pf)".into(),
                                 risk_flags: Vec::new(),
+                            registry: None,
                             });
                         }
                     }
@@ -3592,6 +3693,7 @@ pub async fn scan_with_job(
                 reason: "İzleme kaydı".into(),
                 match_detail: "Kurulum izleme günlüğü".into(),
                 risk_flags: Vec::new(),
+            registry: None,
             });
         }
     }
@@ -3715,10 +3817,11 @@ pub async fn scan_with_job(
     }
     job.phase("Sahiplik denetleniyor");
     let guard_job = job.clone();
+    let owner_for_policy = owner.clone();
     let mut items = tokio::task::spawn_blocking(move || {
         policy::apply(
             &mut items,
-            owner.as_ref().filter(|_| complete && !inferred),
+            owner_for_policy.as_ref().filter(|_| complete && !inferred),
             &guard_job,
         );
         items
@@ -3728,8 +3831,267 @@ pub async fn scan_with_job(
         job.issue("Hedef doğrulaması tamamlanamadı");
         Vec::new()
     });
+    let mut registry_coverage: Vec<registry::RegistryCoverage> = Vec::new();
+    let mut built_registry_plan: Option<registry::RegistryPlan> = None;
+
+    // Deep Registry walk runs ONLY for Advanced level desktop programs on its own worker slot
+    // and progress tracker without consuming the 150k shared budget or 60s timeout.
+    if matches!(req.level, LeftoverScanLevel::Advanced) && !is_extension && !is_uwp && !job.cancelled() {
+        let tracker_q = job.registry_tracker();
+        tracker_q.set_state_stage(
+            registry::RegistryProgressState::Queued,
+            registry::RegistryProgressStage::Seed,
+            None,
+            None,
+        );
+        // Cancel immediately while waiting in the worker queue.
+        let reg_permit = tokio::select! {
+            biased;
+            _ = job.cancelled_signal() => None,
+            res = registry::REGISTRY_WORKERS.acquire() => res.ok(),
+        };
+        if let Some(_permit) = reg_permit {
+            if job.cancelled() {
+                job.registry_tracker().set_state_stage(
+                    registry::RegistryProgressState::Cancelled,
+                    registry::RegistryProgressStage::Seed,
+                    None,
+                    None,
+                );
+            } else {
+                let pre_reg = owner
+                    .as_ref()
+                    .and_then(|o| o.snapshot.owner.as_ref())
+                    .and_then(|k| k.registration.clone());
+                let uninstall_absence_proven = owner.is_some()
+                    && registry::plan::prove_independent_absence(
+                        &req.install_location,
+                        &binaries_before,
+                    );
+                let mut pre_known_keys: std::collections::HashMap<String, HashSet<String>> =
+                    std::collections::HashMap::new();
+                let mut pre_known_vals: std::collections::HashMap<String, HashSet<String>> =
+                    std::collections::HashMap::new();
+                if let Some(ref o) = owner {
+                    for t in &o.snapshot.pre_registry_trees {
+                        let k = t.root_subkey.trim_matches('\\').to_ascii_lowercase();
+                        pre_known_keys
+                            .entry(k.clone())
+                            .or_default()
+                            .extend(t.known_rel_paths.iter().cloned());
+                        pre_known_vals
+                            .entry(k)
+                            .or_default()
+                            .extend(t.known_value_names.iter().cloned());
+                    }
+                }
+                let pre_reg_for_sys = pre_reg.clone();
+                let walk_cfg = registry::walk::WalkConfig {
+                    program_name: req.program_name.clone(),
+                    program_id: req.program_id.clone(),
+                    publisher: req.publisher.clone(),
+                    install_location: req.install_location.clone(),
+                    executables: binaries_before.clone(),
+                    msi_product_code: owner.as_ref().and_then(|o| o.snapshot.msi_product.clone()),
+                    pre_uninstall_verified: owner.is_some(),
+                    uninstall_succeeded: owner.is_some() && uninstall_absence_proven,
+                    uninstall_absence_proven,
+                    pre_uninstall_registration: pre_reg.clone(),
+                    pre_uninstall_known_tree_keys: pre_known_keys,
+                    pre_uninstall_known_values: pre_known_vals,
+                    inventory_complete: complete,
+                    is_msi_product: owner
+                        .as_ref()
+                        .is_some_and(|o| o.program.windows_installer),
+                    is_system_component: false,
+                    is_protected_launcher: is_target_itself_launcher(
+                        &req.program_name,
+                        &req.program_id,
+                    )
+                    .is_some(),
+                    has_active_conflict: owner.is_none(),
+                    tokens: extract_program_tokens(
+                        &req.program_name,
+                        &req.publisher,
+                        &req.install_location,
+                        &req.uninstall_string,
+                    ),
+                    spill_threshold_entries: 50_000,
+                };
+                let tracker = job.registry_tracker();
+                let cancel = job.cancel_flag();
+                let deep_res = tokio::task::spawn_blocking(move || {
+                    use registry::RegistryBackend;
+                    let backend = registry::windows::WindowsRegistryBackend::new();
+                    let current_sid = backend.current_user_sid();
+                    let mut cfg_live = walk_cfg;
+                    // Query live SystemComponent flag on pre-uninstall registration: fail closed
+                    // on anything other than NotFound or DWORD == 0.
+                    if let Some(ref reg_key) = pre_reg_for_sys {
+                        match backend.read_value(reg_key, "SystemComponent") {
+                            Err(registry::RegistryError::NotFound) => {}
+                            Ok(sc) if sc.reg_type == 4 && sc.bytes.len() == 4 => {
+                                let v = u32::from_le_bytes([
+                                    sc.bytes[0],
+                                    sc.bytes[1],
+                                    sc.bytes[2],
+                                    sc.bytes[3],
+                                ]);
+                                if v != 0 {
+                                    cfg_live.is_system_component = true;
+                                }
+                            }
+                            _ => {
+                                cfg_live.is_system_component = true;
+                            }
+                        }
+                    }
+                    let out = registry::walk::run_deep_walk(&backend, &cfg_live, &tracker, &cancel);
+                    (out, current_sid, cfg_live.is_system_component)
+                })
+                .await;
+                if let Ok((walk_out, current_sid, is_sys_comp)) = deep_res {
+                    let worst = walk_out
+                        .coverage
+                        .iter()
+                        .fold(registry::RegistryCoverageState::Complete, |acc, c| {
+                            if c.state == registry::RegistryCoverageState::Excluded {
+                                acc
+                            } else {
+                                acc.worst(c.state)
+                            }
+                        });
+                    match worst {
+                        registry::RegistryCoverageState::Cancelled => {
+                            job.mark_provider_issue(
+                                Provider::Registry,
+                                Coverage::Cancelled,
+                                Issue::Cancelled,
+                            );
+                        }
+                        registry::RegistryCoverageState::Partial
+                        | registry::RegistryCoverageState::Unavailable => {
+                            job.mark_provider_issue(
+                                Provider::Registry,
+                                Coverage::Partial,
+                                Issue::Denied,
+                            );
+                        }
+                        _ => {}
+                    }
+                    registry_coverage = walk_out.coverage;
+                    if !walk_out.cancelled {
+                        // Lossless deduplication by (hive, sid, access_view, utf16 subkey, utf16 value_name)
+                        // so default "" never collides with literal "(Varsayılan)" and views never collide.
+                        let mut seen_reg: HashSet<registry::CanonicalRegTargetKey> = HashSet::new();
+                        let mut plan_items: Vec<(String, registry::RegistryFinding)> = Vec::new();
+                        for finding in walk_out.findings {
+                            let Target::Reg { key, value } = &finding.target else {
+                                continue;
+                            };
+                            let canon_key =
+                                registry::CanonicalRegTargetKey::from_reg(key, value.as_deref());
+                            if !seen_reg.insert(canon_key) {
+                                continue;
+                            }
+                            let key_label = key.display_path();
+                            let display = match value {
+                                Some(vn) if vn.is_empty() => format!("{key_label}::(Varsayılan)"),
+                                Some(vn) => format!("{key_label}::{vn}"),
+                                None => key_label.clone(),
+                            };
+                            let kind = if value.is_some() {
+                                "registry_value".to_string()
+                            } else {
+                                "registry_key".to_string()
+                            };
+                            let sid_label = registry::format_sid_label(
+                                key.hive,
+                                key.sid.as_deref(),
+                                current_sid.as_deref(),
+                            );
+                            let item_id = random_id("lo_dreg");
+                            let meta = registry::LeftoverRegistryMeta {
+                                hive: key.hive,
+                                sid_label,
+                                view: key.view,
+                                access_view: key.access_view,
+                                key_label,
+                                value_name: value.clone(),
+                                value_type: finding.value_type.clone(),
+                                operation: finding.operation,
+                                evidence: finding.evidence.clone(),
+                                child_key_count: finding.child_key_count,
+                                value_count: finding.value_count,
+                            };
+                            let mut decision = policy::Decision::default();
+                            decision.set_registry_selectable(finding.selectable);
+                            items.push(LeftoverItem {
+                                decision,
+                                id: item_id.clone(),
+                                category: LeftoverCategory::Registry,
+                                kind,
+                                path: display,
+                                size_bytes: 0,
+                                confidence: finding.confidence,
+                                score: finding.score,
+                                selected_by_default: false,
+                                reason: "Derin kayıt defteri bulgusu".into(),
+                                match_detail: String::new(),
+                                risk_flags: finding.risks.clone(),
+                                registry: Some(meta),
+                            });
+                            plan_items.push((item_id, finding));
+                        }
+                        if !plan_items.is_empty() {
+                            let mut plan = registry::plan::build_registry_plan(
+                                random_id("rplan"),
+                                current_sid.unwrap_or_default(),
+                                registry::PlanSource::Leftovers,
+                                req.program_name.clone(),
+                                req.program_id.clone(),
+                                req.publisher.clone(),
+                                req.install_location.clone(),
+                                binaries_before.clone(),
+                                owner.as_ref().and_then(|o| o.snapshot.msi_product.clone()),
+                                owner
+                                    .as_ref()
+                                    .is_some_and(|o| o.program.windows_installer),
+                                owner.is_some(),
+                                owner
+                                    .as_ref()
+                                    .and_then(|o| o.snapshot.owner.as_ref())
+                                    .and_then(|k| k.registration.clone()),
+                                complete,
+                                plan_items,
+                            );
+                            plan.is_system_component = is_sys_comp;
+                            plan.uninstall_succeeded = owner.is_some();
+                            plan.uninstall_absence_proven = uninstall_absence_proven;
+                            plan.is_protected_launcher = is_target_itself_launcher(
+                                &req.program_name,
+                                &req.program_id,
+                            )
+                            .is_some();
+                            built_registry_plan = Some(plan);
+                        }
+                    }
+                }
+            }
+        } else {
+            job.registry_tracker().set_state_stage(
+                registry::RegistryProgressState::Cancelled,
+                registry::RegistryProgressStage::Seed,
+                None,
+                None,
+            );
+            job.mark_provider_issue(Provider::Registry, Coverage::Cancelled, Issue::Cancelled);
+        }
+    }
+
     if job.cancelled() {
         items.clear();
+        built_registry_plan = None;
         job.issue("Tarama iptal edildi")
     }
     enforce_default_selection_rules(&mut items);
@@ -3738,17 +4100,25 @@ pub async fn scan_with_job(
             .cmp(&a.score)
             .then_with(|| b.size_bytes.cmp(&a.size_bytes))
     });
+    let registry_total = items
+        .iter()
+        .filter(|i| i.category == LeftoverCategory::Registry)
+        .count();
     let total_bytes = evidence::unique_total_bytes(&items);
 
     LeftoverScanReport {
         issues: job.issues(),
         coverage: job.coverage(),
+        registry_coverage,
+        registry_total,
+        registry_next_cursor: None,
         program_name: req.program_name,
         level: req.level,
         items,
         total_bytes,
         duration_ms: start.elapsed().as_millis() as u64,
         protected_publishers: protected_list.into_iter().take(12).collect(),
+        registry_plan: built_registry_plan,
     }
 }
 
@@ -3805,6 +4175,9 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
             failed_items,
             registry_backup_file: None,
             registry_backup_aborted: false,
+            registry_results: Vec::new(),
+            registry_backup_id: None,
+            cancelled: job.cancelled(),
             verification,
         };
     };
@@ -3842,17 +4215,12 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
     };
     #[cfg(not(windows))]
     let extension_browser_running = false;
-    let mut reg_paths: Vec<String> = req
-        .items
-        .iter()
-        .filter(|i| i.category == LeftoverCategory::Registry)
-        .map(|i| i.path.clone())
-        .collect();
+    let mut reg_paths: Vec<String> = Vec::new();
     if req.items.iter().any(|i| i.category == LeftoverCategory::Environment) {
         reg_paths.push(r"HKCU\Environment".to_string());
     }
 
-    let (registry_backup_file, registry_backup_aborted) = if !job.cancelled() && !reg_paths.is_empty() {
+    let (registry_backup_file, mut registry_backup_aborted) = if !job.cancelled() && !reg_paths.is_empty() {
         match export_registry_keys_snapshot(
             Some(format!("Kalıntı Yedeği: {}", req.program_name)),
             &reg_paths,
@@ -3870,6 +4238,9 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
     let mut bytes_freed = 0u64;
     let scheduled_for_reboot = Vec::new();
     let mut failed_items = Vec::new();
+    let mut registry_results: Vec<registry::RegistryItemResult> = Vec::new();
+    let mut registry_backup_id: Option<String> = None;
+    let mut plan_cancelled = false;
     let mut verification = Vec::with_capacity(req.items.len());
     let settings = crate::settings::load_settings().await;
     let excluded = deep::excluded_paths(&settings);
@@ -3895,7 +4266,163 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
     let active = std::sync::Arc::new(active);
     let mut retry = false;
     job.phase("Temizleniyor");
+
+    // Route selected Registry items exclusively through the verified server-side RegistryPlan.
+    let reg_items: Vec<&LeftoverItem> = req
+        .items
+        .iter()
+        .filter(|i| i.category == LeftoverCategory::Registry)
+        .collect();
+    if !reg_items.is_empty() {
+        if let Some(mut plan) = req.registry_plan.clone() {
+            let selected_ids: Vec<String> = reg_items.iter().map(|i| i.id.clone()).collect();
+            let path_by_id: std::collections::HashMap<String, String> = reg_items
+                .iter()
+                .map(|i| (i.id.clone(), i.path.clone()))
+                .collect();
+            // Acquire single-writer lock FIRST, then re-read fresh active inventory INSIDE the lock.
+            let _writer_guard = registry::REGISTRY_WRITE_LOCK.lock().await;
+            let fresh_inventory = crate::programs::desktop_inventory(true).await;
+            let inventory_complete = fresh_inventory.is_some();
+            let mut fresh_all = fresh_inventory.unwrap_or_default();
+            if inventory_complete {
+                if req.kind == "uwp" {
+                    fresh_all.extend(crate::programs::list_uwp_apps().await);
+                }
+                for w in crate::programs::list_traced_programs().await {
+                    fresh_all.push(InstalledProgram {
+                        id: w.id,
+                        name: w.name,
+                        install_location: w.install_location,
+                        kind: "watched".into(),
+                        ..Default::default()
+                    });
+                }
+            }
+            let active_snaps: Vec<registry::plan::ActiveProgramSnapshot> = fresh_all
+                .iter()
+                .map(|p| registry::plan::ActiveProgramSnapshot {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    install_location: p.install_location.clone(),
+                    display_icon: p.display_icon.clone(),
+                    uninstall_string: p.uninstall_string.clone(),
+                    registry_path: p.registry_path.clone(),
+                    registry_view: p.registry_view.clone(),
+                })
+                .collect();
+            let active_has_conflict = registry::plan::evaluate_active_conflicts(
+                &plan,
+                &active_snaps,
+                inventory_complete,
+            );
+            plan.inventory_complete = inventory_complete;
+            plan.uninstall_absence_proven = registry::plan::prove_independent_absence(
+                &plan.program_install_location,
+                &plan.program_executables,
+            );
+            let tracker = job.registry_tracker();
+            let cancel = job.cancel_flag();
+            let exec_res = tokio::task::spawn_blocking(move || {
+                let backend = registry::windows::WindowsRegistryBackend::new();
+                let storage = registry::recovery::DiskBackupStorage::default_backups_dir();
+                registry::plan::execute_registry_plan(
+                    &backend,
+                    &storage,
+                    &plan,
+                    &selected_ids,
+                    active_has_conflict,
+                    &tracker,
+                    &cancel,
+                )
+            })
+            .await;
+            match exec_res {
+                Ok(exec) => {
+                    registry_backup_id = exec.backup_id;
+                    registry_backup_aborted |= exec.backup_aborted;
+                    plan_cancelled |= exec.cancelled;
+                    deleted_count = deleted_count.saturating_add(exec.verified_removed_count);
+                    for res in exec.results {
+                        let p = path_by_id
+                            .get(&res.item_id)
+                            .cloned()
+                            .unwrap_or_else(|| res.item_id.clone());
+                        let (status, detail) = match res.status {
+                            registry::RegistryItemStatus::Removed => {
+                                (LeftoverVerificationStatus::Removed, "Doğrulandı".to_string())
+                            }
+                            registry::RegistryItemStatus::AlreadyMissing => {
+                                (LeftoverVerificationStatus::Removed, "Zaten yok".to_string())
+                            }
+                            registry::RegistryItemStatus::AccessDenied => {
+                                failed_items.push(p.clone());
+                                (LeftoverVerificationStatus::Kept, "Erişim reddedildi".to_string())
+                            }
+                            registry::RegistryItemStatus::BackupFailed => {
+                                failed_items.push(p.clone());
+                                (
+                                    LeftoverVerificationStatus::Kept,
+                                    "Yedekleme başarısız olduğu için iptal edildi".to_string(),
+                                )
+                            }
+                            registry::RegistryItemStatus::StillPresent => {
+                                failed_items.push(p.clone());
+                                (LeftoverVerificationStatus::StillPresent, res.reason_code.clone())
+                            }
+                            _ => {
+                                failed_items.push(p.clone());
+                                (LeftoverVerificationStatus::Kept, res.reason_code.clone())
+                            }
+                        };
+                        verification.push(LeftoverVerificationItem {
+                            path: p,
+                            status,
+                            detail,
+                        });
+                        registry_results.push(res);
+                    }
+                }
+                Err(_) => {
+                    for it in &reg_items {
+                        failed_items.push(it.path.clone());
+                        verification.push(LeftoverVerificationItem {
+                            path: it.path.clone(),
+                            status: LeftoverVerificationStatus::Kept,
+                            detail: "Kayıt defteri yürütücüsü beklenmeden sonlandı".into(),
+                        });
+                    }
+                }
+            }
+        } else {
+            // CLI or legacy call without a verified server-side RegistryPlan: refuse writes.
+            for it in &reg_items {
+                failed_items.push(it.path.clone());
+                verification.push(LeftoverVerificationItem {
+                    path: it.path.clone(),
+                    status: LeftoverVerificationStatus::Kept,
+                    detail: "Geçerli bir işlem planı olmadan kayıt defteri yazması engellendi".into(),
+                });
+                registry_results.push(registry::RegistryItemResult {
+                    item_id: it.id.clone(),
+                    operation: registry::RegistryOperation::ReportOnly,
+                    stage: registry::RegistryProgressStage::Classify,
+                    status: registry::RegistryItemStatus::Protected,
+                    win32_code: None,
+                    reason_code: "missing_registry_plan".to_string(),
+                    backup_id: None,
+                    verified: false,
+                    affected_keys: 0,
+                    affected_values: 0,
+                });
+            }
+        }
+    }
+
     for item in &req.items {
+        if item.category == LeftoverCategory::Registry {
+            continue;
+        }
         let excluded_item =
             matches!(
                 item.category,
@@ -4060,60 +4587,15 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                 });
             }
             LeftoverCategory::Registry => {
-                if registry_backup_aborted {
-                    failed_items.push(item.path.clone());
-                    verification.push(LeftoverVerificationItem {
-                        path: item.path.clone(),
-                        status: LeftoverVerificationStatus::Kept,
-                        detail: "Yedekleme başarısız oldu, silme iptal edildi".into(),
-                    });
-                    continue;
-                }
-                if !is_safe_registry_path(&item.path)
-                    || is_protected_launcher_registry_path(&item.path, &req.program_name, &req.program_id)
-                {
-                    failed_items.push(item.path.clone());
-                    verification.push(LeftoverVerificationItem {
-                        path: item.path.clone(),
-                        status: LeftoverVerificationStatus::Kept,
-                        detail: "Güvenli olmayan anahtar".into(),
-                    });
-                    continue;
-                }
-                #[cfg(windows)]
-                {
-                    let reg_path = item.path.clone();
-                    let expected = policy::expected(item);
-                    let ok = tokio::task::spawn_blocking(move || {
-                        delete_registry_item_native(&reg_path, expected)
-                    })
-                    .await
-                    .unwrap_or(false);
-                    if ok {
-                        deleted_count += 1;
-                        verification.push(LeftoverVerificationItem {
-                            path: item.path.clone(),
-                            status: LeftoverVerificationStatus::Removed,
-                            detail: "Kayıt silindi".into(),
-                        });
-                    } else {
-                        failed_items.push(item.path.clone());
-                        verification.push(LeftoverVerificationItem {
-                            path: item.path.clone(),
-                            status: LeftoverVerificationStatus::StillPresent,
-                            detail: "Silinemedi".into(),
-                        });
-                    }
-                }
-                #[cfg(not(windows))]
-                {
-                    failed_items.push(item.path.clone());
-                    verification.push(LeftoverVerificationItem {
-                        path: item.path.clone(),
-                        status: LeftoverVerificationStatus::Kept,
-                        detail: "Bu işlem bu platformda desteklenmiyor".into(),
-                    });
-                }
+                // Direct legacy delete_registry_item_native is disabled per SPEC §3.
+                // All Registry mutations must execute via a verified internal `RegistryPlan`
+                // with transactional KTM commit and DPAPI backup verification.
+                failed_items.push(item.path.clone());
+                verification.push(LeftoverVerificationItem {
+                    path: item.path.clone(),
+                    status: LeftoverVerificationStatus::Kept,
+                    detail: "Geçerli bir işlem planı olmadan kayıt defteri yazması engellendi".into(),
+                });
             }
             LeftoverCategory::ScheduledTask => {
                 #[cfg(windows)]
@@ -4278,6 +4760,9 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
         failed_items,
         registry_backup_file,
         registry_backup_aborted,
+        registry_results,
+        registry_backup_id,
+        cancelled: job.cancelled() || plan_cancelled,
         verification,
     }
 }

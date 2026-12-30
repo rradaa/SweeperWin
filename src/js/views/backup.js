@@ -151,8 +151,17 @@ function openRestorePreviewModal(snapshot, container) {
       const activeRoot = getActiveRoot(container);
       if (state.activeView === 'backup' && activeRoot) renderBackup(activeRoot);
       try {
-        await api.restoreBackup(snapshot.id);
-        showToast('Yedek başarıyla geri yüklendi.', 'success');
+        if (snapshot.kind === 'registry_plan' && snapshot.backupId) {
+          const jobId = `rst-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+          const res = await api.restoreRegistryBackup(snapshot.backupId, jobId);
+          const restoredCount = Array.isArray(res?.registryResults)
+            ? res.registryResults.filter((r) => r.status === 'restored' || r.status === 'already_restored').length
+            : 0;
+          showToast(`Kayıt defteri planı geri yükleme tamamlandı (${restoredCount} öğe).`, 'success');
+        } else {
+          await api.restoreBackup(snapshot.id);
+          showToast('Yedek başarıyla geri yüklendi.', 'success');
+        }
         close();
       } catch (err) {
         showToast(err?.message || 'Geri yükleme başarısız.', 'error');

@@ -5,6 +5,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use super::registry::RegistryProgressTracker;
 use super::{Coverage, Issue, LeftoverScanLevel, Provider, ProviderResult};
 
 #[derive(Clone, Debug)]
@@ -18,7 +19,8 @@ impl Default for Job {
 
 #[derive(Debug)]
 struct State {
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
     visited: AtomicUsize,
     budget: usize,
     started: Instant,
@@ -27,13 +29,14 @@ struct State {
     phase: Mutex<&'static str>,
     providers: Mutex<BTreeMap<Provider, ProviderResult>>,
     workers: Arc<tokio::sync::Semaphore>,
+    registry_tracker: RegistryProgressTracker,
 }
 
 impl Job {
     /// Creates a scan job with SPEC §4 limits for the requested level.
     /// - Safe: 15s, 25,000 visited
     /// - Moderate: 30s, 75,000 visited
-    /// - Advanced: 60s, 150,000 visited
+    /// - Advanced: 60s, 150,000 visited (non-registry providers only; deep Registry uses its own tracker)
     pub fn for_level(level: LeftoverScanLevel) -> Self {
         let (timeout, budget) = match level {
             LeftoverScanLevel::Safe => (Duration::from_secs(15), 25_000),
@@ -45,8 +48,12 @@ impl Job {
 
     /// Creates a job with explicit timeout and visit budget (for deterministic tests).
     pub fn with_limits(timeout: Duration, budget: usize) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel_notify = Arc::new(tokio::sync::Notify::new());
+        let registry_tracker = RegistryProgressTracker::new("", Arc::clone(&stop));
         Self(Arc::new(State {
-            stop: AtomicBool::new(false),
+            stop,
+            cancel_notify,
             visited: AtomicUsize::new(0),
             budget,
             started: Instant::now(),
@@ -55,11 +62,33 @@ impl Job {
             phase: Mutex::new(""),
             providers: Mutex::new(BTreeMap::new()),
             workers: Arc::new(tokio::sync::Semaphore::new(4)),
+            registry_tracker,
         }))
+    }
+
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0.stop)
+    }
+
+    pub async fn cancelled_signal(&self) {
+        if self.cancelled() {
+            return;
+        }
+        let notified = self.0.cancel_notify.notified();
+        if self.cancelled() {
+            return;
+        }
+        notified.await;
+    }
+
+    pub fn registry_tracker(&self) -> RegistryProgressTracker {
+        self.0.registry_tracker.clone()
     }
 
     pub fn cancel(&self) {
         self.0.stop.store(true, Ordering::Release);
+        self.0.registry_tracker.cancel();
+        self.0.cancel_notify.notify_waiters();
     }
 
     pub fn cancelled(&self) -> bool {

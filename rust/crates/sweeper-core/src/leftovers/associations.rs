@@ -185,11 +185,11 @@ pub(super) fn scan_associations(
                             continue;
                         }
 
-                        let key_id = RegKeyId {
+                        let key_id = RegKeyId::new_simple(
                             hive,
                             view,
-                            subkey: format!(r"Software\Classes\{prog_id_clean}"),
-                        };
+                            format!(r"Software\Classes\{prog_id_clean}"),
+                        );
                         let display = key_id.display_path();
                         if !seen_keys.insert(display.to_ascii_lowercase()) {
                             continue;
@@ -207,6 +207,7 @@ pub(super) fn scan_associations(
                             reason: format!("Dosya/URL ilişkilendirmesi ({ext_or_proto})"),
                             match_detail: format!("Doğrulanmış ilişkilendirme zinciri ({prog_id_clean})"),
                             risk_flags: vec!["Yalnızca rapor • kayıt ağacı silinmez".into()],
+                        registry: None,
                         });
                     }
                 }

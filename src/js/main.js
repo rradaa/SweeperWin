@@ -6,7 +6,6 @@ import {
   renderShellHtml,
   renderToast,
   renderUpdateToast,
-  startTour,
   updateSidebarNavActive,
 } from './shell.js';
 import {
@@ -201,11 +200,6 @@ async function bootstrap() {
           renderUpdateToast();
         }
       }).catch(() => {});
-    }
-
-    // Launch spotlight tour once for first-time users
-    if (!isReload && boot.state?.onboarding && !boot.state.onboarding.completed) {
-      setTimeout(() => startTour(), 250);
     }
   }
 }

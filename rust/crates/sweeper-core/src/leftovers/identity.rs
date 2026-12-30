@@ -32,6 +32,8 @@ pub struct Snapshot {
     pub coverage: Vec<ProviderResult>,
     /// True when the snapshot exceeded 256 KiB hex limit or could not be sealed.
     pub seal_warning: Option<String>,
+    /// Independent pre-uninstall registry tree inventory (bound to hive, SID, access view).
+    pub pre_registry_trees: Vec<registry::PreUninstallRegistryTree>,
 }
 
 #[derive(Clone, Debug)]
@@ -330,11 +332,7 @@ fn capture_baselines(
             if exe_set.contains(&exe.replace('/', "\\").to_ascii_lowercase()) {
                 before.push(Baseline {
                     target: Target::Reg {
-                        key: RegKeyId {
-                            hive,
-                            view,
-                            subkey: sub.to_string(),
-                        },
+                        key: RegKeyId::new_simple(hive, view, sub.to_string()),
                         value: Some(name),
                     },
                     binary: Some(PathBuf::from(exe)),
@@ -349,11 +347,7 @@ fn capture_baselines(
         if let Ok(raw) = env_key.get_raw_value("Path") {
             before.push(Baseline {
                 target: Target::Reg {
-                    key: RegKeyId {
-                        hive: Hive::Hkcu,
-                        view: View::Shared,
-                        subkey: "Environment".into(),
-                    },
+                    key: RegKeyId::new_simple(Hive::Hkcu, View::Shared, "Environment"),
                     value: Some("Path".into()),
                 },
                 binary: None,
@@ -593,6 +587,39 @@ pub(crate) async fn capture(p: &InstalledProgram) -> Option<Identity> {
             }
         }
 
+        // Capture independent pre-uninstall registry tree inventory for the program's
+        // registration and dedicated Software\<publisher>\<name> / Software\<name> roots.
+        let mut pre_reg_roots: Vec<RegKeyId> = Vec::new();
+        if let Some(ref reg) = owner.registration {
+            pre_reg_roots.push(reg.clone());
+        }
+        if !program.name.trim().is_empty() && program.kind != "uwp" && program.kind != "extension" {
+            let p_name = program.name.trim();
+            let p_pub = program.publisher.trim();
+            if !p_pub.is_empty() {
+                let sub = format!(r"Software\{p_pub}\{p_name}");
+                pre_reg_roots.push(RegKeyId::new_simple(Hive::Hkcu, View::Shared, sub.clone()));
+                pre_reg_roots.push(RegKeyId::new_simple(Hive::Hklm, View::X64, sub.clone()));
+                pre_reg_roots.push(RegKeyId::new_simple(Hive::Hklm, View::X86, sub));
+            } else {
+                let sub = format!(r"Software\{p_name}");
+                pre_reg_roots.push(RegKeyId::new_simple(Hive::Hkcu, View::Shared, sub.clone()));
+                pre_reg_roots.push(RegKeyId::new_simple(Hive::Hklm, View::X64, sub.clone()));
+                pre_reg_roots.push(RegKeyId::new_simple(Hive::Hklm, View::X86, sub));
+            }
+        }
+        let pre_registry_trees = if !pre_reg_roots.is_empty() {
+            let backend = registry::windows::WindowsRegistryBackend::new();
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            registry::walk::capture_pre_uninstall_registry_inventory(
+                &backend,
+                &pre_reg_roots,
+                &cancel,
+            )
+        } else {
+            Vec::new()
+        };
+
         let snapshot = Snapshot {
             version: 2,
             operation: random_id("uninstall"),
@@ -608,6 +635,7 @@ pub(crate) async fn capture(p: &InstalledProgram) -> Option<Identity> {
             binaries,
             before,
             coverage,
+            pre_registry_trees,
             ..Default::default()
         };
         Some(Identity {

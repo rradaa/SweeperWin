@@ -1411,7 +1411,7 @@ pub async fn list_desktop_programs() -> Vec<InstalledProgram> {
 
 /// The display list collapses identically named registrations. Ownership checks
 /// need every registration, including system components and parallel versions.
-pub(crate) async fn desktop_inventory(strict: bool) -> Option<Vec<InstalledProgram>> {
+pub async fn desktop_inventory(strict: bool) -> Option<Vec<InstalledProgram>> {
     #[cfg(windows)]
     {
         tokio::task::spawn_blocking(move || {
@@ -3458,93 +3458,7 @@ pub fn can_proceed_with_uninstall_key_removal(raw_key_id: &str, backup_keys: &[S
 }
 
 #[cfg(windows)]
-fn delete_uninstall_key_exact_view(registry_view: &str, key_id: &str) -> bool {
-    if !is_valid_uninstall_key_id(key_id) {
-        return false;
-    }
-    let key_id = key_id.trim();
-    use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
-
-    type Hkey = *mut c_void;
-    const HKEY_CURRENT_USER: Hkey = 0x8000_0001u32 as usize as Hkey;
-    const HKEY_LOCAL_MACHINE: Hkey = 0x8000_0002u32 as usize as Hkey;
-    const DELETE: u32 = 0x0001_0000;
-    const KEY_READ_WRITE: u32 = 0x0002_0019 | 0x0002_0006;
-    const KEY_WOW64_64KEY: u32 = 0x0100;
-    const KEY_WOW64_32KEY: u32 = 0x0200;
-
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn RegOpenKeyExW(
-            hkey: Hkey,
-            lp_sub_key: *const u16,
-            ul_options: u32,
-            sam_desired: u32,
-            phk_result: *mut Hkey,
-        ) -> i32;
-        fn RegDeleteTreeW(hkey: Hkey, lp_sub_key: *const u16) -> i32;
-        fn RegDeleteKeyExW(
-            hkey: Hkey,
-            lp_sub_key: *const u16,
-            sam_desired: u32,
-            reserved: u32,
-        ) -> i32;
-        fn RegCloseKey(hkey: Hkey) -> i32;
-    }
-
-    let delete_one = |root: Hkey, wow_flag: u32| -> bool {
-        let parent_w: Vec<u16> = std::ffi::OsStr::new(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let child_w: Vec<u16> = std::ffi::OsStr::new(key_id)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut h_parent: Hkey = std::ptr::null_mut();
-        let open_rc = unsafe {
-            RegOpenKeyExW(
-                root,
-                parent_w.as_ptr(),
-                0,
-                KEY_READ_WRITE | DELETE | wow_flag,
-                &mut h_parent,
-            )
-        };
-        if open_rc != 0 || h_parent.is_null() {
-            return false;
-        }
-        let tree_rc = unsafe { RegDeleteTreeW(h_parent, child_w.as_ptr()) };
-        if tree_rc == 0 {
-            unsafe {
-                RegCloseKey(h_parent);
-            }
-            return true;
-        }
-        let del_rc = unsafe { RegDeleteKeyExW(h_parent, child_w.as_ptr(), wow_flag, 0) };
-        unsafe {
-            RegCloseKey(h_parent);
-        }
-        del_rc == 0
-    };
-
-    match registry_view {
-        "hklm_64" => delete_one(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
-        "hklm_32" => delete_one(HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY),
-        "hkcu_64" => delete_one(HKEY_CURRENT_USER, KEY_WOW64_64KEY),
-        "hkcu_32" => delete_one(HKEY_CURRENT_USER, KEY_WOW64_32KEY),
-        _ => {
-            let a = delete_one(HKEY_CURRENT_USER, KEY_WOW64_64KEY);
-            let b = delete_one(HKEY_CURRENT_USER, KEY_WOW64_32KEY);
-            let c = delete_one(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY);
-            let d = delete_one(HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY);
-            a || b || c || d
-        }
-    }
-}
-
-#[cfg(windows)]
+#[allow(dead_code)]
 fn uninstall_backup_key_still_exists(key_path: &str, registry_view: &str) -> bool {
     use winreg::enums::{
         HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
@@ -3575,6 +3489,7 @@ fn uninstall_backup_key_still_exists(key_path: &str, registry_view: &str) -> boo
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 fn format_ps_registry_b64_expr(key_path: &str) -> Option<String> {
     use base64::Engine as _;
     let norm = crate::backup::normalize_reg_exe_key(key_path)?;
@@ -3654,81 +3569,19 @@ pub async fn remove_uninstall_registry_key(
         derived
     };
 
-    // Never delete any uninstall key if we have no validated backup target keys.
+    // Never delete any uninstall key directly via RegDeleteTreeW / RegDeleteKeyExW / PowerShell.
+    // Remaining Uninstall keys are handed off to the unified leftover scan/plan flow (SPEC §3).
     if !can_proceed_with_uninstall_key_removal(raw_key_id, &backup_keys) {
         return false;
     }
-
-    // Take targeted `.reg` backup before deleting the Uninstall key; abort strictly on failure.
-    if let Err(e) = crate::backup::export_registry_keys_snapshot(
-        Some(format!("Kaldırma Anahtarı Yedeği: {raw_key_id}")),
-        &backup_keys,
-    )
-    .await
-    {
-        crate::windows_system::log_local_error(
-            "uninstaller",
-            &format!(
-                "Aborted uninstall registry key removal because .reg backup failed | keys={backup_keys:?} | err={e}"
-            ),
-        );
-        return false;
-    }
-
-    let key_owned = raw_key_id.to_string();
-    let view_owned = registry_view.to_string();
-    let _ = tokio::task::spawn_blocking(move || delete_uninstall_key_exact_view(&view_owned, &key_owned))
-        .await
-        .unwrap_or(false);
-
-    // Check which backed-up target keys still exist after native deletion.
-    let mut still_present: Vec<String> = backup_keys
-        .iter()
-        .filter(|k| uninstall_backup_key_still_exists(k, registry_view))
-        .cloned()
-        .collect();
-
-    if !still_present.is_empty() {
-        // Scoped PowerShell fallback strictly limited to keys that were successfully backed up.
-        let ps_paths: Vec<String> = still_present
-            .iter()
-            .filter_map(|k| format_ps_registry_b64_expr(k))
-            .collect();
-        if !ps_paths.is_empty() {
-            let joined = ps_paths.join(",");
-            let ps = format!(
-                "$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Remove-Item -LiteralPath @({joined}) -Recurse -Force -ErrorAction Stop"
-            );
-            let ps_bin = crate::windows_system::resolve_system32_binary("powershell.exe");
-            let mut cmd = tokio::process::Command::new(ps_bin);
-            cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true)
-                .creation_flags(CREATE_NO_WINDOW);
-            let ps_out = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await;
-            let ps_ok = matches!(&ps_out, Ok(Ok(o)) if o.status.success());
-            if !ps_ok {
-                let err_txt = match &ps_out {
-                    Ok(Ok(o)) => String::from_utf8_lossy(&o.stderr).to_string(),
-                    _ => String::new(),
-                };
-                crate::windows_system::log_local_error(
-                    "uninstaller",
-                    &format!("Scoped PS registry delete failed | keys={still_present:?} | err={err_txt}"),
-                );
-            }
-        }
-
-        // Re-verify actual registry state after fallback; never fake success.
-        still_present = backup_keys
-            .iter()
-            .filter(|k| uninstall_backup_key_still_exists(k, registry_view))
-            .cloned()
-            .collect();
-    }
-
-    still_present.is_empty()
+    let _ = registry_view;
+    crate::windows_system::log_local_error(
+        "uninstaller",
+        &format!(
+            "Direct Uninstall key deletion disabled by policy; handed off to leftover review | key={raw_key_id}"
+        ),
+    );
+    false
 }
 
 #[cfg(windows)]

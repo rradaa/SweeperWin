@@ -932,23 +932,56 @@ fn is_ambiguous_short_name_segment(seg: &str) -> bool {
 }
 
 /// Returns `true` if a registry key path targets a protected Windows system hive/tree
-/// where direct writes are strictly forbidden (`SAM`, `SECURITY`, `SYSTEM`, `Policies`,
-/// `UserChoice`, and Windows Installer database).
+/// where direct writes are strictly forbidden (hive roots, `SOFTWARE`, `SOFTWARE\Classes`,
+/// `SAM`, `SECURITY`, `HARDWARE`, `BCD`, `SYSTEM`, `Policies`, `Winlogon`, `Installer`,
+/// COM trees, `UserChoice`, `SharedDLLs`, `Microsoft`/`Windows` system trees).
+/// Narrow third-party policy allowlist exceptions are evaluated exclusively in `registry::policy`.
 pub fn is_protected_registry_write_subkey(subkey: &str) -> bool {
-    let norm = subkey.trim().trim_start_matches('\\').replace('/', "\\").to_ascii_lowercase();
+    let norm = subkey
+        .trim()
+        .trim_matches('\\')
+        .replace('/', "\\")
+        .to_ascii_lowercase();
     if norm.is_empty() {
+        return true;
+    }
+    const FORBIDDEN_EXACT: &[&str] = &[
+        "software",
+        "software\\classes",
+        "software\\wow6432node",
+        "software\\wow6432node\\classes",
+        "software\\microsoft",
+        "software\\wow6432node\\microsoft",
+    ];
+    if FORBIDDEN_EXACT.contains(&norm.as_str()) {
         return true;
     }
     const FORBIDDEN_PREFIXES: &[&str] = &[
         "sam",
         "security",
+        "hardware",
+        "bcd",
         "system",
         "software\\policies",
         "software\\wow6432node\\policies",
-        "software\\microsoft\\windows\\currentversion\\policies",
-        "software\\microsoft\\windows\\currentversion\\installer",
+        "software\\classes\\clsid",
+        "software\\classes\\appid",
+        "software\\classes\\interface",
+        "software\\classes\\typelib",
         "software\\classes\\installer",
+        "software\\classes\\wow6432node\\clsid",
+        "software\\classes\\wow6432node\\appid",
+        "software\\classes\\wow6432node\\interface",
+        "software\\classes\\wow6432node\\typelib",
+        "software\\classes\\wow6432node\\installer",
+        "software\\microsoft\\windows nt\\currentversion\\winlogon",
+        "software\\wow6432node\\microsoft\\windows nt\\currentversion\\winlogon",
+        "software\\microsoft\\windows\\currentversion\\policies",
+        "software\\wow6432node\\microsoft\\windows\\currentversion\\policies",
+        "software\\microsoft\\windows\\currentversion\\installer",
         "software\\wow6432node\\microsoft\\windows\\currentversion\\installer",
+        "software\\microsoft\\windows\\currentversion\\shareddlls",
+        "software\\wow6432node\\microsoft\\windows\\currentversion\\shareddlls",
     ];
     for prefix in FORBIDDEN_PREFIXES {
         if norm == *prefix || norm.starts_with(&format!("{prefix}\\")) {

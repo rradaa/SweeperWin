@@ -10,7 +10,12 @@ async function requestJson(url, init = {}) {
   });
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(typeof payload?.error === 'string' ? payload.error : `HTTP ${res.status}`);
+    const err = new Error(typeof payload?.error === 'string' ? payload.error : `HTTP ${res.status}`);
+    err.status = res.status;
+    if (typeof payload?.code === 'string') {
+      err.code = payload.code;
+    }
+    throw err;
   }
   return payload;
 }
@@ -20,14 +25,6 @@ export const isTauri = () =>
 
 export const api = {
   bootstrap: () => requestJson('/api/bootstrap'),
-
-  completeOnboarding: (legalAccepted) =>
-    requestJson('/api/onboarding/complete', {
-      method: 'POST',
-      body: JSON.stringify({ legalAccepted }),
-    }),
-
-  replayOnboarding: () => requestJson('/api/onboarding/replay', { method: 'POST' }),
 
   // Scanner & Cleanup
   startScan: (params = {}) =>
@@ -82,6 +79,11 @@ export const api = {
     requestJson(cancel ? '/api/programs/leftovers/cancel' : '/api/programs/leftovers/status', {
       method: 'POST',
       body: JSON.stringify({ jobId }),
+    }),
+  leftoversPage: (scanId, cursor) =>
+    requestJson('/api/programs/leftovers/page', {
+      method: 'POST',
+      body: JSON.stringify({ scanId, cursor }),
     }),
   scanProgramLeftovers: (payload) =>
     requestJson('/api/programs/leftovers/scan', {
@@ -209,8 +211,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ minSizeMb, targetPath }),
     }),
-  scanRegistryIssues: () => requestJson('/api/tools/registry/scan', { method: 'POST' }),
-  repairRegistry: () => requestJson('/api/tools/registry/repair', { method: 'POST' }),
+  scanRegistryIssues: (jobId) =>
+    requestJson('/api/tools/registry/scan', {
+      method: 'POST',
+      body: JSON.stringify(jobId ? { jobId } : {}),
+    }),
+  repairRegistry: (scanId, itemIds) =>
+    requestJson('/api/tools/registry/repair', {
+      method: 'POST',
+      body: JSON.stringify({ scanId, itemIds }),
+    }),
   cleanBrowserTraces: () => requestJson('/api/tools/browser-traces/clean', { method: 'POST' }),
   getContextMenu: () => requestJson('/api/tools/context-menu'),
 
@@ -248,6 +258,11 @@ export const api = {
     requestJson('/api/backups/restore', {
       method: 'POST',
       body: JSON.stringify({ id }),
+    }),
+  restoreRegistryBackup: (backupId, jobId) =>
+    requestJson('/api/backups/registry/restore', {
+      method: 'POST',
+      body: JSON.stringify({ backupId, jobId }),
     }),
   deleteBackup: (id) =>
     requestJson(`/api/backups/${encodeURIComponent(id)}`, { method: 'DELETE' }),

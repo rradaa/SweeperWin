@@ -1,6 +1,6 @@
 import { api, isTauri } from '../api.js';
 import { icons } from '../icons.js';
-import { registerModal, startTour, unregisterModal } from '../shell.js';
+import { registerModal, unregisterModal } from '../shell.js';
 import {
   applyLanguage,
   DEFAULT_APP_SETTINGS,
@@ -593,7 +593,6 @@ export function renderSettings(container) {
               <button id="set-upd-auto" type="button" class="px-sm py-xs rounded-full font-label text-label-sm ${autoCheck ? 'bg-light-primary/15 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary' : 'bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'}">Oto Kontrol: ${autoCheck ? 'Açık' : 'Kapalı'}</button>
               <button id="btn-check-upd" type="button" ${checkingUpdate ? 'disabled' : ''} class="px-md py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm ${checkingUpdate ? 'opacity-60' : ''}">${checkingUpdate ? '...' : 'Denetle'}</button>
               ${upd?.status === 'update_available' ? `<button id="btn-install-upd" type="button" ${installingUpdate ? 'disabled' : ''} class="px-md py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-sm ${installingUpdate ? 'opacity-60' : ''}">${installingUpdate ? 'Kuruluyor...' : 'Kur'}</button>` : ''}
-              <button id="btn-replay-tour" type="button" class="px-md py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-sm">Rehber</button>
             </div>
           </div>
           ${(upd?.status === 'offline' || upd?.status === 'error') && upd?.errorMessage
@@ -953,7 +952,6 @@ export function renderSettings(container) {
       if (state.activeView === 'settings' && activeRoot) renderSettings(activeRoot);
     }
   });
-  document.getElementById('btn-replay-tour')?.addEventListener('click', () => startTour());
 
   document.getElementById('btn-clear-icon-cache')?.addEventListener('click', async () => {
     if (clearingIconCache) return;

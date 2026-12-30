@@ -161,6 +161,7 @@ pub(super) fn scan_firewall_rules(
                 reason: "Güvenlik duvarı kuralı".into(),
                 match_detail: format!("Uygulama yolu: {app_path}"),
                 risk_flags: vec!["Yalnızca rapor • güvenlik duvarı kuralı silinmez".into()],
+            registry: None,
             })
             .collect();
 

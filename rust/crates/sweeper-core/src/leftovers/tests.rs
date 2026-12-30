@@ -388,6 +388,7 @@ fn post_uninstall_lnk_and_run_without_baseline_stay_report_only() -> std::io::Re
             reason: "LNK".into(),
             match_detail: String::new(),
             risk_flags: Vec::new(),
+        registry: None,
         },
         LeftoverItem {
             decision: Decision::from_source(policy::Source::Command(format!(
@@ -405,6 +406,7 @@ fn post_uninstall_lnk_and_run_without_baseline_stay_report_only() -> std::io::Re
             reason: "Run".into(),
             match_detail: String::new(),
             risk_flags: Vec::new(),
+        registry: None,
         },
     ];
 

@@ -16,7 +16,6 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::backup::create_snapshot;
 use crate::error::{Result, SweeperError};
 use crate::security::is_path_confined;
 #[cfg(windows)]
@@ -1501,59 +1500,21 @@ fn is_safe_uninstall_registry_key(key_path: &str) -> bool {
         && !subkey.contains("..")
 }
 
-/// Automatically creates a `.reg` backup before removing orphaned HKCU uninstall keys
-/// natively via `winreg`.
+/// Automatically creates a `.reg` backup before removing orphaned HKCU uninstall keys.
+/// Per SPEC §3, missing EXE alone does not prove non-ownership, so direct `delete_subkey_all`
+/// is disabled. Callers must use the previewed `RegistryPlan` flow (`repair_registry_with_plan`).
 pub async fn repair_registry_issues() -> (usize, Option<String>) {
     let _op_guard = crate::CriticalOpGuard::enter();
-    let issues: Vec<RegistryIssueItem> = scan_registry_issues()
+    let _issues: Vec<RegistryIssueItem> = scan_registry_issues()
         .await
         .into_iter()
         .filter(|i| is_safe_uninstall_registry_key(&i.key_path))
         .collect();
-    if issues.is_empty() {
-        return (0, None);
-    }
-    let backup = match create_snapshot(Some("Kayıt Defteri Onarım Öncesi".into()), "registry", false)
-        .await
-    {
-        Ok(s) => s.file_name,
-        Err(e) => {
-            crate::windows_system::log_local_error(
-                "tools",
-                &format!("Registry repair aborted because .reg backup failed: {e}"),
-            );
-            return (0, None);
-        }
-    };
-
-    #[cfg(windows)]
-    let repaired: usize = tokio::task::spawn_blocking(move || {
-        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
-        use winreg::RegKey;
-
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let Ok(parent) = hkcu.open_subkey_with_flags(
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-            KEY_READ | KEY_WRITE,
-        ) else {
-            return 0;
-        };
-        let mut count = 0usize;
-        for issue in issues {
-            if let Some(sub) = issue.key_path.strip_prefix(SAFE_UNINSTALL_KEY_PREFIX) {
-                if parent.delete_subkey_all(sub).is_ok() {
-                    count += 1;
-                }
-            }
-        }
-        count
-    })
-    .await
-    .unwrap_or(0);
-    #[cfg(not(windows))]
-    let repaired: usize = issues.len();
-
-    (repaired, Some(backup))
+    crate::windows_system::log_local_error(
+        "tools",
+        "Direct parameterless registry repair disabled by policy; use scanId + itemIds plan flow.",
+    );
+    (0, None)
 }
 
 // Use the same roots, file filters and deletion checks as scheduled cleanup.

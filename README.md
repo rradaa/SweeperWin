@@ -2,13 +2,19 @@
 
 [Türkçe](README.tr.md)
 
-Local-first Windows uninstaller, automated leftover scanner, system cleanup suite, and secure file shredder built with Rust, Tauri v2, and Vanilla JavaScript.
+![SweeperWin Overview](docs/screenshots/sweeperwin-overview.jpg)
+
+Local-first Windows uninstaller, automated deep leftover scanner, transactional registry cleaner, system cleanup suite, and secure file shredder built with Rust, Tauri v2, and Vanilla JavaScript.
+
+## Release
+
+- **Latest Version:** `v0.1.3` (Windows packages & CLI: `0.1.3`)
+- **Platform:** Windows 10 / 11 (x64)
+- **License:** [MIT License](LICENSE)
 
 ## Disclaimer
 
-SweeperWin is provided as is, without warranty, under the [MIT License](LICENSE). Uninstalling software, editing the registry, cleaning files or shredding data can remove personal settings, cause data loss or affect Windows and other applications. Back up important files before use. Review the selected items and keep uncertain matches unchecked. A registry backup cannot restore deleted files.
-
-The GitHub tag for the first release is **v0.01**. Windows packages use **0.1.0**.
+SweeperWin is provided as is, without warranty, under the [MIT License](LICENSE). Uninstalling software, editing the registry, cleaning files, or shredding data can remove personal settings, cause data loss, or affect Windows and other applications. Back up important files before use. Review the selected items and keep uncertain matches unchecked. A registry backup cannot restore deleted files.
 
 ## Features
 
@@ -20,11 +26,12 @@ The GitHub tag for the first release is **v0.01**. Windows packages use **0.1.0*
 - **Automated Post-Uninstall Leftover Scanner**
   - Automatically opens and starts scanning after a verified uninstall (configurable in Settings).
   - Three depth levels: **Safe**, **Balanced**, and **Deep**.
-  - Checks the installation folder, broken shortcuts, 32-bit and 64-bit registry entries, third-party services and scheduled tasks.
-  - Deep scans look for updater caches, .NET settings and logs in AppData, ProgramData, Program Files, Temp, VirtualStore and user application settings directories. Name searches skip Documents.
-  - Deep scans also check Windows compatibility and graphics preferences for the application. When the installation path is missing, the scanner compares the uninstaller's folder in standard program directories with the product name. These findings require manual selection.
-  - Crash dumps can be selected as a group. The cleanup summary shows counts by outcome without listing dump filenames.
-  - Assigns confidence levels and risk flags to each finding; only safe, unflagged matches are pre-selected.
+  - Scans installation folders, broken shortcuts, 32-bit and 64-bit registry views, loaded user hives, third-party services, and scheduled tasks.
+  - Deep registry scanning runs on a background worker with live progress reporting and clean cancellation, using evidence-family scoring, bidirectional GUID/MSI component correlation, and lossless UTF-16 key/value identity.
+  - Strictly separates **key-tree deletion** from **single-value deletion**, vetoes shared/foreign branches, and verifies key metadata (class name and security descriptor) inside Windows KTM transactions.
+  - Deep file scans inspect updater caches, .NET settings, and logs in AppData, ProgramData, Program Files, Temp, VirtualStore, and user application settings directories (skipping Documents for name searches).
+  - Crash dumps can be selected as a group. The cleanup summary reports counts by outcome without exposing dump filenames.
+  - Assigns confidence levels and risk flags to each finding; registry items are never auto-selected by bulk recommend.
 
 - **Hunter Mode**
   - Point-and-target utility to inspect and remove applications directly from their window or shortcut.
@@ -46,9 +53,9 @@ The GitHub tag for the first release is **v0.01**. Windows packages use **0.1.0*
 ## Security & Privacy Architecture
 
 - **100% Local & Offline:** SweeperWin runs entirely inside a self-contained Tauri v2 desktop shell using direct IPC. It opens no local HTTP server or TCP ports and sends no telemetry.
-- **Mandatory Registry Backup:** Before deleting any registry key, SweeperWin writes a `.reg` snapshot. If the backup fails, the deletion is aborted. Backups can be inspected, restored, or pruned directly in Settings.
+- **Transactional Registry Backup & Recovery:** Before deleting any registry value or key tree, SweeperWin writes a verified backup (`.reg` / DPAPI-protected `.swregplan`) with an intent journal (`registry_journal.jsonl`). Deletions use Windows KTM transactions only—if backup, metadata verification, or KTM fails, no write occurs. Backups are reconciled against live state and block restores over reinstalled products.
 - **Recycle Bin by Default:** File and folder deletions go to the Windows Recycle Bin by default. Permanent deletion is opt-in and shows an explicit confirmation warning.
-- **Veto & System Protection Engine:** Blocks critical Windows system paths, protects Microsoft/OS components, prevents cross-application install path collisions, and honors user-defined exclusions/whitelists.
+- **Veto & System Protection Engine:** Blocks critical Windows system paths, protects Microsoft/OS components and shared branches, prevents cross-application install path collisions, and honors user-defined exclusions/whitelists.
 - **Local Data Storage:** Settings, backups, icon cache, and logs are stored locally under `%APPDATA%\SweeperWin\`. Corrupt JSON state files are automatically backed up and reset to safe defaults.
 
 ## Windows SmartScreen Notice
@@ -62,7 +69,7 @@ SweeperWin is open-source and **unsigned** (no commercial EV code-signing certif
 ### Prerequisites
 
 - Windows 10 or Windows 11 (x64)
-- [Rust](https://www.rust-lang.org/tools/install) (stable toolchain)
+- [Rust](https://www.rust-lang.org/tools/install) (stable toolchain, 1.88+)
 - [Node.js](https://nodejs.org/) 20 or newer
 - Microsoft Edge WebView2 Runtime (preinstalled on Windows 11)
 
@@ -75,8 +82,13 @@ npm ci
 # Build the frontend bundle into dist/
 npm run build
 
-# Run Rust unit and integration tests
-cargo test --manifest-path rust/Cargo.toml
+# Run JS contract tests
+node --test tests/leftoverGroups.test.js tests/registryContracts.test.js
+
+# Run Rust unit and targeted integration tests
+cargo test --manifest-path rust/Cargo.toml -p sweeper-core --lib
+cargo test --manifest-path rust/Cargo.toml -p sweeper-core --test registry_windows
+cargo test --manifest-path rust/Cargo.toml -p sweeper-cli
 
 # Build release binaries (desktop & CLI)
 cargo build --manifest-path rust/Cargo.toml --release

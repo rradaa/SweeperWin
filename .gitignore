@@ -41,8 +41,12 @@ sweeperwin-state/
 sweeperwin-sandbox/
 icon_cache/
 *.reg
+*.swregplan
+registry_journal.jsonl
 *.bak
 *.corrupt.*
+*.tmp
+*.orig
 config.json
 settings.json
 pending_scans.json
@@ -64,6 +68,15 @@ coverage/
 playwright-report/
 test-results/
 
+# Local AI Workspace & Patch Artifacts
+.ai/
+.agent/
+.claude/
+.cursor/
+.gemini/
+*.diff
+*.patch
+
 # Editor & IDE Metadata
 .vscode/*
 !.vscode/extensions.json
@@ -77,5 +90,3 @@ test-results/
 Thumbs.db
 Desktop.ini
 ehthumbs.db
-
-.ai/

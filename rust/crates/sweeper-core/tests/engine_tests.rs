@@ -1329,9 +1329,11 @@ async fn leftovers_clean_aborts_registry_deletion_when_backup_fails() {
             reason: "Uninstall kaydı".into(),
             match_detail: "test".into(),
             risk_flags: Vec::new(),
+        registry: None,
         }],
         delete_mode: LeftoverDeleteMode::RecycleBin,
         schedule_locked_on_reboot: false,
+    registry_plan: None,
     };
 
     let report = clean_leftovers(req).await;
@@ -1740,6 +1742,7 @@ fn leftovers_risk_flags_disable_default_selection() {
             reason: "test".into(),
             match_detail: String::new(),
             risk_flags: vec!["shared_key".into()],
+        registry: None,
         },
         LeftoverItem {
             decision: Default::default(),
@@ -1754,6 +1757,7 @@ fn leftovers_risk_flags_disable_default_selection() {
             reason: "test".into(),
             match_detail: String::new(),
             risk_flags: Vec::new(),
+        registry: None,
         },
         LeftoverItem {
             decision: Default::default(),
@@ -1768,6 +1772,7 @@ fn leftovers_risk_flags_disable_default_selection() {
             reason: "test".into(),
             match_detail: String::new(),
             risk_flags: Vec::new(),
+        registry: None,
         },
     ];
     enforce_default_selection_rules(&mut items);
@@ -2005,6 +2010,7 @@ async fn e2e_sandbox_full_lifecycle_scan_veto_exclusion_and_clean() {
         items: report.items,
         delete_mode: LeftoverDeleteMode::Permanent,
         schedule_locked_on_reboot: false,
+    registry_plan: None,
     })
     .await;
     assert_eq!(clean_res.deleted_count, 0);
@@ -2495,6 +2501,7 @@ async fn p0_7_clean_leftovers_aborts_registry_and_env_when_backup_fails() {
                 reason: "test".into(),
                 match_detail: "test".into(),
                 risk_flags: Vec::new(),
+            registry: None,
             },
             LeftoverItem {
                 decision: Default::default(),
@@ -2509,10 +2516,12 @@ async fn p0_7_clean_leftovers_aborts_registry_and_env_when_backup_fails() {
                 reason: "test".into(),
                 match_detail: "test".into(),
                 risk_flags: Vec::new(),
+            registry: None,
             },
         ],
         delete_mode: LeftoverDeleteMode::RecycleBin,
         schedule_locked_on_reboot: false,
+    registry_plan: None,
     };
 
     let report = clean_leftovers(req).await;

@@ -64,6 +64,12 @@ pub struct BackupSnapshot {
     pub restore_point_created: Option<bool>,
     #[serde(default)]
     pub restore_point_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_state: Option<String>,
 }
 
 impl Default for BackupSnapshot {
@@ -79,6 +85,9 @@ impl Default for BackupSnapshot {
             file_exists: true,
             restore_point_created: None,
             restore_point_message: None,
+            backup_id: None,
+            item_count: None,
+            recovery_state: None,
         }
     }
 }
@@ -352,6 +361,7 @@ async fn reconcile_backups_dir_locked(
             file_exists: true,
             restore_point_created: None,
             restore_point_message: None,
+            ..Default::default()
         });
     }
 
@@ -436,7 +446,7 @@ pub async fn list_backups(config: BackupConfig) -> BackupOverview {
     if !has_reparse_ancestor_or_file(&dir) {
         let _ = tokio::fs::create_dir_all(&dir).await;
     }
-    let snapshots = {
+    let mut snapshots = {
         let _guard = backups_lock().lock().await;
         let mut list = load_snapshots_from_dir_locked(&dir).await;
         if reconcile_backups_dir_locked(&dir, &mut list).await {
@@ -444,6 +454,52 @@ pub async fn list_backups(config: BackupConfig) -> BackupOverview {
         }
         list
     };
+    // Include verified `.swregplan` registry backup packages in Backup Center overview.
+    let dir_for_plans = dir.clone();
+    let plan_snaps = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let Ok(rd) = std::fs::read_dir(&dir_for_plans) else {
+            return out;
+        };
+        let storage = crate::leftovers::registry::recovery::DiskBackupStorage::new(dir_for_plans.clone());
+        let backend = crate::leftovers::registry::windows::WindowsRegistryBackend::new();
+        let reconciled = crate::leftovers::registry::recovery::reconcile_journal_with_live(&backend, &storage);
+        for entry in rd.flatten() {
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            if let Some(backup_id) = fname.strip_suffix(crate::leftovers::registry::recovery::BACKUP_FILE_EXT) {
+                if let Some(sum) = crate::leftovers::registry::recovery::summarize_backup_package(&dir_for_plans, backup_id) {
+                    let has_ambiguous = reconciled.iter().any(|r| r.backup_id == sum.backup_id);
+                    let recovery_state = if has_ambiguous {
+                        "ambiguous".to_string()
+                    } else {
+                        sum.recovery_state
+                    };
+                    out.push(BackupSnapshot {
+                        id: sum.backup_id.clone(),
+                        name: format!("Kayıt Defteri Planı: {}", sum.program_name),
+                        kind: "registry_plan".to_string(),
+                        file_name: sum.file_name,
+                        created_at: sum.created_at,
+                        size_bytes: sum.size_bytes,
+                        restorable: true,
+                        file_exists: true,
+                        restore_point_created: None,
+                        restore_point_message: None,
+                        backup_id: Some(sum.backup_id),
+                        item_count: Some(sum.item_count),
+                        recovery_state: Some(recovery_state),
+                    });
+                }
+            }
+        }
+        out
+    })
+    .await
+    .unwrap_or_default();
+    if !plan_snaps.is_empty() {
+        snapshots.extend(plan_snaps);
+        snapshots.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    }
     let used_bytes = compute_used_bytes(&snapshots);
     let last_backup_at = snapshots.first().map(|s| s.created_at.clone());
 
@@ -1017,6 +1073,7 @@ pub async fn create_snapshot(
         file_exists: kind != "system",
         restore_point_created,
         restore_point_message,
+        ..Default::default()
     };
 
     {
@@ -1417,6 +1474,7 @@ pub async fn export_registry_keys_snapshot(
         file_exists: true,
         restore_point_created: None,
         restore_point_message: None,
+        ..Default::default()
     };
 
     {

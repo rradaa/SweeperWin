@@ -385,13 +385,6 @@ html:not(.dark) .sw-halo {
   background: radial-gradient(circle, var(--sw-accent-soft) 0%, var(--sw-accent-halo-fade) 48%, transparent 72%);
 }
 
-/* Spotlight Tutorial */
-.tour-spotlight {
-  position: relative;
-  z-index: 60;
-  box-shadow: 0 0 0 2px var(--sw-accent), 0 0 0 9999px rgba(5, 6, 8, 0.74) !important;
-}
-
 /* Subtle Surface Entrance */
 @keyframes sw-enter {
   from { opacity: 0; transform: translateY(6px); }

@@ -1,7 +1,18 @@
-// Rust owns the decision. Older, incomplete or manual-only rows stay unchecked.
+// Rust owns the decision. Older, incomplete, manual-only, or registry rows stay unchecked.
 export function canBulkSelect(item) {
+  if (item?.category === 'registry') return false;
   return item.selectable === true && item.selectedByDefault === true
     && item.confidence === 'certain' && !item.riskFlags?.length;
+}
+
+export function formatRegistryValueLabel(valueName) {
+  if (valueName === '') return '(Varsayılan)';
+  return valueName || '';
+}
+
+export function isNewerProgress(currentSeq, incoming) {
+  if (!incoming || typeof incoming.seq !== 'number') return false;
+  return incoming.seq > currentSeq;
 }
 
 function isDump(item) {

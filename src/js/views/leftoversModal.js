@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { canBulkSelect, groupDumpRows, groupDumpResults } from './leftoverGroups.js';
+import { canBulkSelect, formatRegistryValueLabel, groupDumpRows, groupDumpResults, isNewerProgress } from './leftoverGroups.js';
 import { icons } from '../icons.js';
 import * as shell from '../shell.js';
 import { emit, escapeHtml, formatBytes, notifyDataMutated, showToast, state } from '../state.js';
@@ -84,29 +84,55 @@ export function openLeftoversModal(program, options = {}) {
   let cleaning = false;
   let isClosed = false;
   let scanSeq = 0;
+  let scanCompletedAt = 0;
+  let scanTtlMs = 900_000;
+  let scanExpired = false;
   let activeJob = null;
+  let lastProgressSeq = -1;
+  let registryCursor = null;
+  let loadingMoreRegistry = false;
   let timer;
   const stopProgress = (cancel = false) => {
     clearInterval(timer);
     if (cancel && activeJob) void api.leftoverJob(activeJob, true).catch(() => {});
     activeJob = null;
+    lastProgressSeq = -1;
   };
   const watchProgress = (id) => {
     stopProgress(true);
     activeJob = id;
+    lastProgressSeq = -1;
     let polling = false;
     timer = setInterval(async () => {
       if (polling) return;
       polling = true;
       try {
         const status = await api.leftoverJob(id);
-        if (isClosed || id !== activeJob || !status.phase) return;
+        if (isClosed || id !== activeJob) return;
         const el = root.querySelector('#lo-progress');
-        if (el) el.textContent = status.cancelled ? 'İptal ediliyor…' :
+        if (!el) return;
+        const rp = status?.registryProgress;
+        if (rp && isNewerProgress(lastProgressSeq, rp)) {
+          lastProgressSeq = rp.seq;
+          if (rp.state === 'cancelling' || status.cancelled) {
+            el.textContent = 'İptal ediliyor…';
+          } else {
+            const parts = [];
+            if (rp.activeBranch) parts.push(rp.activeBranch);
+            else if (status.phase) parts.push(status.phase);
+            parts.push(`${Number(rp.keysVisited || 0).toLocaleString('tr-TR')} anahtar`);
+            parts.push(`${Number(rp.valuesVisited || 0).toLocaleString('tr-TR')} değer`);
+            parts.push(`${Number(rp.found || 0).toLocaleString('tr-TR')} bulgu`);
+            el.textContent = parts.join(' • ');
+          }
+          return;
+        }
+        if (!status.phase) return;
+        el.textContent = status.cancelled ? 'İptal ediliyor…' :
           status.phase + (status.visited ? ' • ' + status.visited.toLocaleString('tr-TR') : '');
-      } catch (_) { /* The main request reports errors. */ }
+      } catch (_) { /* Initial race or main request error. */ }
       finally { polling = false; }
-    }, 450);
+    }, 250);
   };
   let renderListToken = 0;
   let report = null;
@@ -223,6 +249,17 @@ export function openLeftoversModal(program, options = {}) {
       : '';
     const isFs = item.category === 'filesystem' && !item.memberIds;
     const isReg = item.category === 'registry';
+    const regMeta = isReg && item.registry ? item.registry : null;
+    const regValLabel = regMeta && regMeta.valueName !== undefined && regMeta.valueName !== null
+      ? ` • ${formatRegistryValueLabel(regMeta.valueName)}`
+      : '';
+    const regOpLabel = regMeta?.operation === 'delete_tree'
+      ? 'Ağaç silme'
+      : regMeta?.operation === 'delete_value'
+        ? 'Değer silme'
+        : regMeta
+          ? 'Yalnızca rapor'
+          : '';
 
     const row = document.createElement('div');
     row.className = 'sw-row-opt flex items-center justify-between gap-md px-md py-sm rounded-md hover:bg-light-surface-container/60 dark:hover:bg-dark-surface-container-high/40 transition-colors duration-state-change';
@@ -230,8 +267,8 @@ export function openLeftoversModal(program, options = {}) {
       <label class="flex items-center gap-md min-w-0 flex-1 cursor-pointer">
         <input type="checkbox" data-lo-cb="${escapeHtml(item.id)}" ${item.selectable ? '' : 'disabled'} aria-label="${escapeHtml(item.path)}" ${checked ? 'checked' : ''} class="w-4 h-4 rounded-sm accent-[var(--sw-accent)] shrink-0" />
         <div class="flex flex-col min-w-0">
-          <span title="${escapeHtml(item.path)}" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(item.path)}</span>
-          <span title="${escapeHtml(evidence)}" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(reasonText)}${showDetail ? ` • ${escapeHtml(detailText)}` : ''}</span>
+          <span title="${escapeHtml(item.path)}" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(regMeta ? `${regMeta.keyLabel}${regValLabel}` : item.path)}</span>
+          <span title="${escapeHtml(evidence)}" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(reasonText)}${regOpLabel ? ` • ${escapeHtml(regOpLabel)}` : ''}${showDetail ? ` • ${escapeHtml(detailText)}` : ''}</span>
           ${riskText ? `<span class="font-label text-label-sm text-warning truncate">Risk: ${escapeHtml(riskText)}</span>` : ''}
         </div>
       </label>
@@ -299,6 +336,35 @@ export function openLeftoversModal(program, options = {}) {
       offset = end;
       if (offset < filtered.length) {
         requestAnimationFrame(pump);
+      } else if (registryCursor && report?.scanId && (catFilter === 'all' || catFilter === 'registry')) {
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.id = 'lo-load-more-reg';
+        moreBtn.className = 'mt-sm self-center px-lg py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:opacity-85';
+        moreBtn.textContent = loadingMoreRegistry ? 'Yükleniyor…' : 'Daha fazla kayıt defteri bulgusu yükle';
+        moreBtn.disabled = loadingMoreRegistry;
+        moreBtn.addEventListener('click', async () => {
+          if (loadingMoreRegistry || !registryCursor || !report?.scanId) return;
+          loadingMoreRegistry = true;
+          moreBtn.disabled = true;
+          moreBtn.textContent = 'Yükleniyor…';
+          try {
+            const page = await api.leftoversPage(report.scanId, registryCursor);
+            if (isClosed) return;
+            const nextItems = Array.isArray(page?.items) ? page.items : [];
+            report.items = [...(report.items || []), ...nextItems];
+            for (const it of nextItems) {
+              itemSizeById.set(it.id, Number(it.sizeBytes) || 0);
+            }
+            registryCursor = page?.registryNextCursor || null;
+          } catch (err) {
+            showToast(err?.message || 'Sayfa yüklenemedi.', 'error');
+          } finally {
+            loadingMoreRegistry = false;
+            if (!isClosed) renderListOnly();
+          }
+        });
+        listWrap.appendChild(moreBtn);
       }
     };
     pump();
@@ -349,6 +415,7 @@ export function openLeftoversModal(program, options = {}) {
     const selectedItems = allItems.filter((it) => it.selectable && selectedIds.has(it.id));
     const selectedBytes = selectedItems.reduce((sum, it) => sum + (Number(it.sizeBytes) || 0), 0);
     const controlsDisabled = Boolean(loading || cleaning || verificationReport);
+    const selectionDisabled = Boolean(controlsDisabled || scanExpired);
 
     const levelBtn = (id, label) => {
       const active = level === id;
@@ -441,11 +508,14 @@ export function openLeftoversModal(program, options = {}) {
 
             ${!verificationReport ? `
               <div class="flex items-center gap-xs flex-wrap">
-                <button type="button" id="lo-clear-all" ${controlsDisabled || allItems.length === 0 ? 'disabled' : ''} class="px-sm py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:opacity-85 ${controlsDisabled || allItems.length === 0 ? 'opacity-50' : ''}">Seçimi Kaldır</button>
-                <button type="button" id="lo-select-safe" ${controlsDisabled || allItems.length === 0 ? 'disabled' : ''} class="px-sm py-xs rounded-full bg-light-primary/15 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary font-label text-label-sm hover:opacity-85 ${controlsDisabled || allItems.length === 0 ? 'opacity-50' : ''}">Önerilenleri Seç</button>
+                <button type="button" id="lo-clear-all" ${selectionDisabled || allItems.length === 0 ? 'disabled' : ''} class="px-sm py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:opacity-85 ${selectionDisabled || allItems.length === 0 ? 'opacity-50' : ''}">Seçimi Kaldır</button>
+                <button type="button" id="lo-select-safe" ${selectionDisabled || allItems.length === 0 ? 'disabled' : ''} class="px-sm py-xs rounded-full bg-light-primary/15 text-light-primary dark:bg-dark-primary/15 dark:text-dark-primary font-label text-label-sm hover:opacity-85 ${selectionDisabled || allItems.length === 0 ? 'opacity-50' : ''}">Önerilenleri Seç</button>
+                <button type="button" id="lo-rescan" ${loading || cleaning ? 'disabled' : ''} class="px-sm py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:opacity-85 ${loading || cleaning ? 'opacity-50' : ''}">Yeniden Tara</button>
               </div>
             ` : ''}
           </div>
+
+          ${scanExpired && !verificationReport ? `<div role="status" class="px-md py-sm rounded-md bg-warning-container/60 text-on-warning-container font-body text-body-sm">Tarama süresi doldu. Temizlemeye devam etmek için yeniden tarayın.</div>` : ''}
 
           ${(() => {
             const covWarnings = Array.isArray(report?.coverage)
@@ -468,12 +538,16 @@ export function openLeftoversModal(program, options = {}) {
               <button id="lo-done-btn" type="button" class="inline-flex items-center gap-sm px-xl py-sm rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90 transition-opacity duration-state-change">
                 <span>Kapat</span>
               </button>
+            ` : (scanExpired ? `
+              <button id="lo-rescan-footer" type="button" ${loading || cleaning ? 'disabled' : ''} class="inline-flex items-center gap-sm px-xl py-sm rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90 transition-opacity duration-state-change ${loading || cleaning ? 'opacity-50' : ''}">
+                <span>Yeniden Tara</span>
+              </button>
             ` : `
               <button id="lo-clean-btn" type="button" ${selectedItems.length === 0 || loading || cleaning ? 'disabled' : ''} class="inline-flex items-center gap-sm px-xl py-sm rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90 transition-opacity duration-state-change ${selectedItems.length === 0 || loading || cleaning ? 'opacity-50' : ''}">
                 ${icons.sparkle('w-4 h-4')}
                 <span id="lo-clean-label">${cleaning ? 'Temizleniyor...' : `Temizle (${selectedItems.length}${selectedBytes > 0 ? ` • ${formatBytes(selectedBytes)}` : ''})`}</span>
               </button>
-            `}
+            `)}
           </div>
         </div>
       </div>
@@ -542,7 +616,7 @@ export function openLeftoversModal(program, options = {}) {
     });
 
     document.getElementById('lo-clear-all')?.addEventListener('click', () => {
-      if (controlsDisabled) return;
+      if (selectionDisabled) return;
       const filtered = (report?.items || []).filter((it) => matchesFilter(it, catFilter, confFilter));
       for (const it of filtered) selectedIds.delete(it.id);
       root.querySelectorAll('#lo-list-wrap [data-lo-cb]').forEach(syncCheckbox);
@@ -550,7 +624,7 @@ export function openLeftoversModal(program, options = {}) {
     });
 
     document.getElementById('lo-select-safe')?.addEventListener('click', () => {
-      if (controlsDisabled) return;
+      if (selectionDisabled) return;
       const filtered = (report?.items || []).filter((it) => matchesFilter(it, catFilter, confFilter));
       for (const it of filtered) {
         if (canBulkSelect(it)) selectedIds.add(it.id);
@@ -558,6 +632,12 @@ export function openLeftoversModal(program, options = {}) {
       root.querySelectorAll('#lo-list-wrap [data-lo-cb]').forEach(syncCheckbox);
       syncFooterSelection();
     });
+
+    const handleRescan = () => {
+      if (!loading && !cleaning) void runScan();
+    };
+    document.getElementById('lo-rescan')?.addEventListener('click', handleRescan);
+    document.getElementById('lo-rescan-footer')?.addEventListener('click', handleRescan);
 
     const listWrap = document.getElementById('lo-list-wrap');
     if (listWrap) {
@@ -614,6 +694,12 @@ export function openLeftoversModal(program, options = {}) {
     document.getElementById('lo-clean-btn')?.addEventListener('click', async () => {
       const toClean = (report?.items || []).filter((it) => it.selectable && selectedIds.has(it.id));
       if (toClean.length === 0 || cleaning) return;
+      if (scanCompletedAt > 0 && Date.now() - scanCompletedAt >= scanTtlMs - 5000) {
+        scanExpired = true;
+        showToast('Tarama süresi doldu. Yeniden tarayın.', 'info');
+        render();
+        return;
+      }
       const cleanBytes = toClean.reduce((sum, it) => sum + (Number(it.sizeBytes) || 0), 0);
       const hasReg = toClean.some((it) => it.category === 'registry');
       const reviewCount = toClean.filter(it => it.confidence === 'review' || it.riskFlags?.length).length;
@@ -622,7 +708,7 @@ export function openLeftoversModal(program, options = {}) {
       const modeLabel = deleteMode === 'permanent'
         ? 'KALICI olarak silinecek (geri alınamaz)'
         : hasNonFiles ? 'kaldırılacak (sistem kayıtları geri dönüşüm kutusuna taşınmaz)' : "Çöp Kutusu'na taşınacak";
-      const regNote = hasReg ? '\nKayıt defteri öğeleri silinmeden önce zorunlu .reg yedeği alınacak.' : '';
+      const regNote = hasReg ? '\nKayıt defteri öğeleri Geri Dönüşüm Kutusu’na gitmez; silinmeden önce doğrulanmış yedek paketi oluşturulur.' : '';
       if (!window.confirm(`${toClean.length} kalıntı (${formatBytes(cleanBytes)}) ${modeLabel}.${regNote}${reviewNote}\n\nBu işlem veri kaybına neden olabilir. Önemli dosyalarınızı yedekleyin ve emin olmadığınız öğeleri seçmeyin.\n\nDevam etmek istiyor musunuz?`)) {
         return;
       }
@@ -665,6 +751,9 @@ export function openLeftoversModal(program, options = {}) {
       } catch (err) {
         if (!isClosed) {
           stopProgress();
+          if (err?.status === 409 && (err?.code === 'scan_expired' || err?.code === 'scan_not_found')) {
+            scanExpired = true;
+          }
           showToast(err.message || 'Temizlik başarısız.', 'error');
           cleaning = false;
           render();
@@ -679,6 +768,8 @@ export function openLeftoversModal(program, options = {}) {
     watchProgress(jobId);
     verificationReport = null;
     report = null;
+    scanExpired = false;
+    scanCompletedAt = 0;
     loading = true;
     selectedIds.clear();
     itemSizeById.clear();
@@ -700,6 +791,9 @@ export function openLeftoversModal(program, options = {}) {
       });
       if (isClosed || mySeq !== scanSeq) return;
       report = res;
+      registryCursor = res.registryNextCursor || null;
+      scanCompletedAt = Date.now();
+      scanTtlMs = (Number(res.expiresInSec) > 0 ? Number(res.expiresInSec) : 900) * 1000;
       for (const it of res.items || []) {
         itemSizeById.set(it.id, Number(it.sizeBytes) || 0);
         if (autoSelectSafe && canBulkSelect(it)) {

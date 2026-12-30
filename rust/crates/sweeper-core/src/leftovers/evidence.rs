@@ -207,6 +207,7 @@ mod tests {
             score: 50,
             confidence: LeftoverConfidence::Review,
             selected_by_default: false,
+            registry: None,
         }
     }
 

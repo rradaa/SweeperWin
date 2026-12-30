@@ -477,6 +477,11 @@ impl Decision {
             ..Self::default()
         }
     }
+
+    /// Sets selectability strictly from a verified server-side `RegistryPlan`.
+    pub(super) fn set_registry_selectable(&mut self, selectable: bool) {
+        self.selectable = selectable;
+    }
 }
 fn item_provider(category: LeftoverCategory) -> Provider {
     match category {
@@ -878,6 +883,7 @@ mod tests {
             reason: "fixture".into(),
             match_detail: String::new(),
             risk_flags: Vec::new(),
+        registry: None,
         }
     }
     fn active() -> Vec<InstalledProgram> {
@@ -945,6 +951,7 @@ mod tests {
             items: vec![target],
             delete_mode: LeftoverDeleteMode::Permanent,
             schedule_locked_on_reboot: false,
+            registry_plan: None,
         };
         fs::write(dir.join("changed"), "personal")?;
         assert_eq!(

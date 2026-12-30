@@ -377,6 +377,7 @@ pub async fn dispatch_api(
         ("POST", "/api/programs/extensions/remove") => programs_extension_remove(&payload).await,
         ("POST", "/api/programs/leftovers/status") => leftover_progress(&payload, false).await,
         ("POST", "/api/programs/leftovers/cancel") => leftover_progress(&payload, true).await,
+        ("POST", "/api/programs/leftovers/page") => programs_leftovers_page(&payload).await,
         ("POST", "/api/programs/leftovers/scan") => programs_leftovers_scan(&payload).await,
         ("POST", "/api/programs/leftovers/clean") => programs_leftovers_clean(&payload).await,
         ("POST", "/api/programs/icons") => programs_icons(&payload).await,
@@ -440,12 +441,35 @@ pub async fn dispatch_api(
             let _guard = ToolScanCancelGuard::register(Arc::clone(&cancel));
             to_value(sw_tools::scan_large_files_cancellable(min_mb, target_path, cancel).await)
         }
-        ("POST", "/api/tools/registry/scan") => IpcResponse::ok(json!({ "items": sw_tools::scan_registry_issues().await })),
+        ("POST", "/api/tools/registry/scan") => {
+            let items = sw_tools::scan_registry_issues().await;
+            let mut id_bytes = [0u8; 12];
+            rand::thread_rng().fill_bytes(&mut id_bytes);
+            let scan_id = format!("treg_{}", hex::encode(id_bytes));
+            let ui_items: Vec<Value> = items
+                .into_iter()
+                .map(|i| {
+                    json!({
+                        "id": i.id,
+                        "keyPath": i.key_path,
+                        "name": i.name,
+                        "reason": i.reason,
+                        "selectable": false,
+                        "operation": "report_only"
+                    })
+                })
+                .collect();
+            IpcResponse::ok(json!({ "scanId": scan_id, "items": ui_items }))
+        }
         ("POST", "/api/tools/registry/repair") => {
-            let _op_guard = CriticalOpGuard::enter();
-            let (repaired, backup_file) = sw_tools::repair_registry_issues().await;
-            invalidate_tools_caches().await;
-            IpcResponse::ok(json!({ "repaired": repaired, "backupFile": backup_file }))
+            let Some(scan_id) = payload.get("scanId").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+                return IpcResponse::err(400, "Geçerli bir tarama kimliği (scanId) gerekli.");
+            };
+            let Some(item_ids) = payload.get("itemIds").and_then(Value::as_array).filter(|a| !a.is_empty()) else {
+                return IpcResponse::err(400, "Onarım için açıkça seçilmiş itemIds listesi gerekli.");
+            };
+            let _ = (scan_id, item_ids);
+            IpcResponse::err(409, "Araçlar kayıt defteri bulguları eksik dosya nedeniyle tek başına silinemez (report_only).")
         }
         ("POST", "/api/tools/browser-traces/clean") => {
             let _op_guard = CriticalOpGuard::enter();
@@ -460,6 +484,7 @@ pub async fn dispatch_api(
         ("GET", "/api/backups") => backups_list(backend).await,
         ("POST", "/api/backups/create") => backups_create(backend, &payload).await,
         ("POST", "/api/backups/restore") => backups_restore(&payload).await,
+        ("POST", "/api/backups/registry/restore") => backups_registry_restore(&payload).await,
         ("POST", "/api/backups/prune") => backups_prune(backend, &payload).await,
         ("PUT", "/api/backups/config") => backups_config(backend, &payload).await,
         ("GET", "/api/app-settings") => app_settings_get().await,
@@ -1760,11 +1785,21 @@ async fn load_active_programs_for_leftovers() -> Vec<sw_programs::InstalledProgr
     all
 }
 
+const LEFTOVER_PREVIEW_TTL_SECS: u64 = 900;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftoverSelectError {
+    Expired,
+    InvalidSelection,
+    NonSelectable,
+}
+
 struct LeftoverPreview {
     scan_id: String,
     created: std::time::Instant,
     request: sw_leftovers::LeftoverScanRequest,
     items: Vec<sw_leftovers::LeftoverItem>,
+    registry_plan: Option<sw_leftovers::registry::RegistryPlan>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1776,17 +1811,22 @@ struct LeftoverSelection {
 }
 
 impl LeftoverPreview {
-    fn select(&self, selection: LeftoverSelection) -> Option<sw_leftovers::LeftoverCleanRequest> {
-        if self.created.elapsed() >= std::time::Duration::from_secs(900)
-            || selection.scan_id != self.scan_id
+    fn select(
+        &self,
+        selection: LeftoverSelection,
+    ) -> Result<sw_leftovers::LeftoverCleanRequest, LeftoverSelectError> {
+        if self.created.elapsed() >= std::time::Duration::from_secs(LEFTOVER_PREVIEW_TTL_SECS) {
+            return Err(LeftoverSelectError::Expired);
+        }
+        if selection.scan_id != self.scan_id
             || selection.item_ids.is_empty()
             || selection.item_ids.len() > self.items.len()
         {
-            return None;
+            return Err(LeftoverSelectError::InvalidSelection);
         }
         let ids: HashSet<_> = selection.item_ids.iter().collect();
         if ids.len() != selection.item_ids.len() {
-            return None;
+            return Err(LeftoverSelectError::InvalidSelection);
         }
         let items: Vec<_> = self
             .items
@@ -1795,13 +1835,40 @@ impl LeftoverPreview {
             .cloned()
             .collect();
         if items.len() != ids.len() {
-            return None;
+            return Err(LeftoverSelectError::InvalidSelection);
         }
         // SPEC §2.9: reject the entire batch upfront if ANY selected item is non-selectable.
         if items.iter().any(|i| !i.decision.selectable) {
-            return None;
+            return Err(LeftoverSelectError::NonSelectable);
         }
-        Some(sw_leftovers::LeftoverCleanRequest {
+        // Reject overlapping ancestor/descendant OR un-planned registry selections upfront.
+        let selected_reg: Vec<_> = items
+            .iter()
+            .filter(|i| i.category == sw_leftovers::LeftoverCategory::Registry)
+            .collect();
+        if !selected_reg.is_empty() {
+            let Some(plan) = &self.registry_plan else {
+                return Err(LeftoverSelectError::InvalidSelection);
+            };
+            let mut reg_entries = Vec::with_capacity(selected_reg.len());
+            for it in selected_reg {
+                let Some(entry) = plan.entries.get(&it.id) else {
+                    return Err(LeftoverSelectError::InvalidSelection);
+                };
+                reg_entries.push(entry);
+            }
+            for i in 0..reg_entries.len() {
+                for j in (i + 1)..reg_entries.len() {
+                    if sw_leftovers::registry::plan::selections_overlap(
+                        reg_entries[i],
+                        reg_entries[j],
+                    ) {
+                        return Err(LeftoverSelectError::InvalidSelection);
+                    }
+                }
+            }
+        }
+        Ok(sw_leftovers::LeftoverCleanRequest {
             program_name: self.request.program_name.clone(),
             program_id: self.request.program_id.clone(),
             kind: self.request.kind.clone(),
@@ -1809,6 +1876,7 @@ impl LeftoverPreview {
             items,
             delete_mode: selection.delete_mode,
             schedule_locked_on_reboot: false,
+            registry_plan: self.registry_plan.clone(),
         })
     }
 }
@@ -1822,7 +1890,32 @@ impl Drop for LeftoverJobGuard {
         let id = self.id.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                LEFTOVER_JOBS.lock().await.retain(|(key, _)| key != &id);
+                let removed = {
+                    let mut jobs = LEFTOVER_JOBS.lock().await;
+                    let pos = jobs.iter().position(|(key, _)| key == &id);
+                    pos.map(|idx| jobs.remove(idx).1)
+                };
+                if let Some(job) = removed {
+                    let (phase, visited) = job.progress();
+                    let snap = job.registry_tracker().snapshot();
+                    let mut recent = RECENT_JOB_STATES.lock().await;
+                    recent.retain(|(_, ts, _)| ts.elapsed().as_secs() < 30);
+                    recent.insert(
+                        0,
+                        (
+                            id,
+                            std::time::Instant::now(),
+                            json!({
+                                "phase": phase,
+                                "visited": visited,
+                                "cancelled": job.cancelled(),
+                                "finished": true,
+                                "registryProgress": snap,
+                            }),
+                        ),
+                    );
+                    recent.truncate(32);
+                }
             });
         }
     }
@@ -1832,6 +1925,8 @@ type LeftoverJob = sw_leftovers::jobs::Job;
 static LEFTOVER_PREVIEWS: tokio::sync::Mutex<Vec<LeftoverPreview>> =
     tokio::sync::Mutex::const_new(Vec::new());
 static LEFTOVER_JOBS: tokio::sync::Mutex<Vec<(String, LeftoverJob)>> =
+    tokio::sync::Mutex::const_new(Vec::new());
+static RECENT_JOB_STATES: tokio::sync::Mutex<Vec<(String, std::time::Instant, Value)>> =
     tokio::sync::Mutex::const_new(Vec::new());
 
 async fn register_leftover_job(id: &str) -> Option<LeftoverJob> {
@@ -1847,17 +1942,66 @@ async fn register_leftover_job(id: &str) -> Option<LeftoverJob> {
 
 async fn leftover_progress(payload: &Value, cancel: bool) -> IpcResponse {
     let id = payload["jobId"].as_str().unwrap_or_default();
-    let jobs = LEFTOVER_JOBS.lock().await;
-    if let Some((_, job)) = jobs.iter().find(|(key, _)| key == id) {
-        if cancel {
-            job.cancel();
-        }
-        let (phase, visited) = job.progress();
-        return IpcResponse::ok(
-            json!({"phase": phase, "visited": visited, "cancelled": job.cancelled()}),
-        );
+    if id.is_empty() {
+        return IpcResponse::err(400, "jobId gerekli.");
     }
-    IpcResponse::ok(json!({"finished": true}))
+    {
+        let jobs = LEFTOVER_JOBS.lock().await;
+        if let Some((_, job)) = jobs.iter().find(|(key, _)| key == id) {
+            if cancel {
+                job.cancel();
+            }
+            let (phase, visited) = job.progress();
+            let registry_progress = job.registry_tracker().snapshot();
+            return IpcResponse::ok(json!({
+                "phase": phase,
+                "visited": visited,
+                "cancelled": job.cancelled(),
+                "registryProgress": registry_progress,
+            }));
+        }
+    }
+    let mut recent = RECENT_JOB_STATES.lock().await;
+    recent.retain(|(_, ts, _)| ts.elapsed().as_secs() < 30);
+    if let Some((_, _, body)) = recent.iter().find(|(key, _, _)| key == id) {
+        return IpcResponse::ok(body.clone());
+    }
+    IpcResponse::err(404, "Bilinmeyen iş kimliği (jobId).")
+}
+
+const REGISTRY_PAGE_SIZE: usize = 200;
+
+async fn programs_leftovers_page(payload: &Value) -> IpcResponse {
+    let Some(scan_id) = payload.get("scanId").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return IpcResponse::err(400, "scanId gerekli.");
+    };
+    let cursor = payload
+        .get("cursor")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let previews = LEFTOVER_PREVIEWS.lock().await;
+    let Some(preview) = previews.iter().find(|p| p.scan_id == scan_id) else {
+        return IpcResponse::err(409, "Tarama kaydı bulunamadı veya süresi doldu.");
+    };
+    if preview.created.elapsed().as_secs() >= LEFTOVER_PREVIEW_TTL_SECS {
+        return IpcResponse::err(409, "Tarama süresi doldu.");
+    }
+    let reg_items: Vec<&sw_leftovers::LeftoverItem> = preview
+        .items
+        .iter()
+        .filter(|i| i.category == sw_leftovers::LeftoverCategory::Registry)
+        .collect();
+    if cursor > reg_items.len() {
+        return IpcResponse::err(400, "Geçersiz sayfa imleci.");
+    }
+    let end = (cursor + REGISTRY_PAGE_SIZE).min(reg_items.len());
+    let page: Vec<sw_leftovers::LeftoverItem> = reg_items[cursor..end].iter().map(|i| (*i).clone()).collect();
+    let next_cursor = (end < reg_items.len()).then(|| end.to_string());
+    IpcResponse::ok(json!({
+        "items": page,
+        "registryNextCursor": next_cursor,
+    }))
 }
 
 async fn programs_leftovers_scan(payload: &Value) -> IpcResponse {
@@ -1879,15 +2023,41 @@ async fn programs_leftovers_scan(payload: &Value) -> IpcResponse {
     let report = sw_leftovers::scan_with_job(req.clone(), &active_programs, job.clone()).await;
     LEFTOVER_JOBS.lock().await.retain(|(key, _)| key != &job_id);
     if job.cancelled() {
-        return IpcResponse::err(409, "Tarama iptal edildi.");
+        return IpcResponse {
+            status: 409,
+            body: json!({
+                "error": "Tarama iptal edildi.",
+                "code": "scan_cancelled",
+            }),
+        };
     }
     let mut id = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut id);
     let scan_id = hex::encode(id);
+
+    // Keep full item list in preview; send all non-registry items + first 200 registry items to UI.
+    let mut reg_seen = 0usize;
+    let mut paged_items = Vec::with_capacity(report.items.len().min(REGISTRY_PAGE_SIZE + 64));
+    for item in &report.items {
+        if item.category == sw_leftovers::LeftoverCategory::Registry {
+            if reg_seen < REGISTRY_PAGE_SIZE {
+                paged_items.push(item.clone());
+            }
+            reg_seen += 1;
+        } else {
+            paged_items.push(item.clone());
+        }
+    }
+    let next_cursor = (reg_seen > REGISTRY_PAGE_SIZE).then(|| REGISTRY_PAGE_SIZE.to_string());
+
     let mut result = json!(report);
+    result["items"] = json!(paged_items);
+    result["registryTotal"] = json!(reg_seen);
+    result["registryNextCursor"] = json!(next_cursor);
     result["scanId"] = json!(scan_id);
+    result["expiresInSec"] = json!(LEFTOVER_PREVIEW_TTL_SECS);
     let mut previews = LEFTOVER_PREVIEWS.lock().await;
-    previews.retain(|p| p.created.elapsed().as_secs() < 900);
+    previews.retain(|p| p.created.elapsed().as_secs() < LEFTOVER_PREVIEW_TTL_SECS);
     previews.insert(
         0,
         LeftoverPreview {
@@ -1895,6 +2065,7 @@ async fn programs_leftovers_scan(payload: &Value) -> IpcResponse {
             created: std::time::Instant::now(),
             request: req,
             items: report.items,
+            registry_plan: report.registry_plan,
         },
     );
     previews.truncate(16);
@@ -1909,10 +2080,44 @@ async fn programs_leftovers_clean(payload: &Value) -> IpcResponse {
     let (req, scan) = {
         let mut previews = LEFTOVER_PREVIEWS.lock().await;
         let Some(index) = previews.iter().position(|p| p.scan_id == job_id) else {
-            return IpcResponse::err(409, "Yeniden tarayın.");
+            return IpcResponse {
+                status: 409,
+                body: json!({
+                    "error": "Tarama kaydı bulunamadı veya daha önce kullanıldı. Yeniden tarayın.",
+                    "code": "scan_not_found",
+                }),
+            };
         };
-        let Some(req) = previews[index].select(selection) else {
-            return IpcResponse::err(409, "Tarama geçersiz veya süresi doldu. Yeniden tarayın.");
+        let req = match previews[index].select(selection) {
+            Ok(req) => req,
+            Err(LeftoverSelectError::Expired) => {
+                previews.remove(index);
+                return IpcResponse {
+                    status: 409,
+                    body: json!({
+                        "error": "Tarama süresi doldu. Yeniden tarayın.",
+                        "code": "scan_expired",
+                    }),
+                };
+            }
+            Err(LeftoverSelectError::NonSelectable) => {
+                return IpcResponse {
+                    status: 409,
+                    body: json!({
+                        "error": "Seçimde yalnızca raporlanan (silinemez) öğeler var.",
+                        "code": "non_selectable",
+                    }),
+                };
+            }
+            Err(LeftoverSelectError::InvalidSelection) => {
+                return IpcResponse {
+                    status: 409,
+                    body: json!({
+                        "error": "Seçilen kalıntı öğeleri geçersiz. Yeniden tarayın.",
+                        "code": "invalid_selection",
+                    }),
+                };
+            }
         };
         (req, previews.remove(index))
     };
@@ -2045,6 +2250,68 @@ async fn backups_restore(payload: &Value) -> IpcResponse {
         Ok(snapshot) => IpcResponse::ok(json!({ "restored": snapshot })),
         Err(e) => IpcResponse::err(400, e.to_string()),
     }
+}
+
+async fn backups_registry_restore(payload: &Value) -> IpcResponse {
+    let _op_guard = CriticalOpGuard::enter();
+    let Some(backup_id) = payload
+        .get("backupId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+    else {
+        return IpcResponse::err(400, "backupId gerekli.");
+    };
+    let job_id = payload
+        .get("jobId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| random_id("rst"));
+    let Some(job) = register_leftover_job(&job_id).await else {
+        return IpcResponse::err(409, "Geri yükleme zaten çalışıyor veya iş sınırına ulaşıldı.");
+    };
+    let _job_guard = LeftoverJobGuard { id: job_id.clone() };
+    job.phase("Kayıt defteri geri yükleniyor");
+    let tracker = job.registry_tracker();
+    let cancel = job.cancel_flag();
+    let tracker_ret = tracker.clone();
+    let _writer_guard = sw_leftovers::registry::REGISTRY_WRITE_LOCK.lock().await;
+    // Re-read fresh active inventory INSIDE the single-writer lock to block restoring over reinstalled apps.
+    let fresh_inv = sw_programs::desktop_inventory(true).await;
+    let inventory_complete = fresh_inv.is_some();
+    let active_snaps: Vec<sw_leftovers::registry::plan::ActiveProgramSnapshot> = fresh_inv
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| sw_leftovers::registry::plan::ActiveProgramSnapshot {
+            id: p.id,
+            name: p.name,
+            install_location: p.install_location,
+            display_icon: p.display_icon,
+            uninstall_string: p.uninstall_string,
+            registry_path: p.registry_path,
+            registry_view: p.registry_view,
+        })
+        .collect();
+    let results = tokio::task::spawn_blocking(move || {
+        let backend = sw_leftovers::registry::windows::WindowsRegistryBackend::new();
+        let storage = sw_leftovers::registry::recovery::DiskBackupStorage::default_backups_dir();
+        sw_leftovers::registry::recovery::restore_registry_backup_checked(
+            &backend,
+            &storage,
+            &backup_id,
+            &active_snaps,
+            inventory_complete,
+            &tracker_ret,
+            &cancel,
+        )
+    })
+    .await
+    .unwrap_or_default();
+    IpcResponse::ok(json!({
+        "registryResults": results,
+        "registryProgress": tracker.snapshot(),
+    }))
 }
 
 async fn backups_config(backend: &AppBackend, payload: &Value) -> IpcResponse {
@@ -4629,30 +4896,64 @@ mod tests {
                     "selectedByDefault": false, "selectable": false, "reason": "test", "matchDetail": ""
                 }
             ])).unwrap(),
+            registry_plan: None,
         };
         let selection =
             json!({"scanId":"scan-test", "itemIds":["one"], "deleteMode":"recycle_bin"});
-        for ids in [
-            json!([]),
-            json!(["missing"]),
-            json!(["one", "one"]),
-            json!(["readonly"]),
-            json!(["one", "readonly"]),
-        ] {
+        for ids in [json!([]), json!(["missing"]), json!(["one", "one"])] {
             let mut invalid = selection.clone();
             invalid["itemIds"] = ids;
-            assert!(preview
-                .select(serde_json::from_value(invalid).unwrap())
-                .is_none());
+            assert_eq!(
+                preview.select(serde_json::from_value(invalid).unwrap()).err(),
+                Some(super::LeftoverSelectError::InvalidSelection)
+            );
         }
-        preview.created -= std::time::Duration::from_secs(901);
-        assert!(preview.select(serde_json::from_value(selection.clone()).unwrap()).is_none());
+        for ids in [json!(["readonly"]), json!(["one", "readonly"])] {
+            let mut invalid = selection.clone();
+            invalid["itemIds"] = ids;
+            assert_eq!(
+                preview.select(serde_json::from_value(invalid).unwrap()).err(),
+                Some(super::LeftoverSelectError::NonSelectable)
+            );
+        }
+        preview.created -= std::time::Duration::from_secs(super::LEFTOVER_PREVIEW_TTL_SECS + 1);
+        assert_eq!(
+            preview
+                .select(serde_json::from_value(selection.clone()).unwrap())
+                .err(),
+            Some(super::LeftoverSelectError::Expired)
+        );
+        super::LEFTOVER_PREVIEWS.lock().await.push(super::LeftoverPreview {
+            scan_id: "scan-expired".into(),
+            created: std::time::Instant::now()
+                - std::time::Duration::from_secs(super::LEFTOVER_PREVIEW_TTL_SECS + 1),
+            request: preview.request.clone(),
+            items: preview.items.clone(),
+            registry_plan: None,
+        });
+        let expired_res = super::programs_leftovers_clean(&json!({
+            "scanId": "scan-expired",
+            "itemIds": ["one"],
+            "deleteMode": "recycle_bin"
+        }))
+        .await;
+        assert_eq!(expired_res.status, 409);
+        assert_eq!(expired_res.body["code"], json!("scan_expired"));
+        assert!(
+            !super::LEFTOVER_PREVIEWS
+                .lock()
+                .await
+                .iter()
+                .any(|p| p.scan_id == "scan-expired")
+        );
         preview.created = std::time::Instant::now();
         super::LEFTOVER_PREVIEWS.lock().await.push(preview);
         let result = super::programs_leftovers_clean(&selection).await;
         assert_eq!(result.status, 200);
         assert_eq!(result.body["verification"][0]["path"], json!(target));
-        assert_eq!(super::programs_leftovers_clean(&selection).await.status, 409);
+        let repeated = super::programs_leftovers_clean(&selection).await;
+        assert_eq!(repeated.status, 409);
+        assert_eq!(repeated.body["code"], json!("scan_not_found"));
     }
 
     #[tokio::test]

@@ -776,6 +776,7 @@ async fn execute_standard_uninstall(
         items: selected,
         delete_mode: LeftoverDeleteMode::RecycleBin,
         schedule_locked_on_reboot: true,
+    registry_plan: None,
     })
     .await;
 
@@ -947,6 +948,7 @@ async fn execute_traced_uninstall(log_name: String, opts: GlobalOptions) -> Exit
             items: selected,
             delete_mode: LeftoverDeleteMode::RecycleBin,
             schedule_locked_on_reboot: true,
+        registry_plan: None,
         })
         .await;
         println!(
@@ -1131,6 +1133,7 @@ async fn execute_windows_apps(app_names: Vec<String>, opts: GlobalOptions) -> Ex
                 items: selected,
                 delete_mode: LeftoverDeleteMode::RecycleBin,
                 schedule_locked_on_reboot: true,
+            registry_plan: None,
             })
             .await;
             println!(

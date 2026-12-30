@@ -1014,15 +1014,25 @@ export function renderTools(container) {
     repairingRegistry = true;
     if (state.activeView === 'tools') renderTools(getLiveToolsContainer(container));
     try {
-      const res = await api.repairRegistry();
-      notifyDataMutated();
-      const myOverviewSeq = ++overviewSeq;
-      const nextOv = await api.getToolsOverview(thresholdMb, { refresh: true });
-      if (myOverviewSeq === overviewSeq) {
-        overview = nextOv;
-        pendingLargeCount = null;
+      const scanRes = await api.scanRegistryIssues();
+      const items = Array.isArray(scanRes?.items) ? scanRes.items : [];
+      const scanId = scanRes?.scanId || '';
+      const selectableIds = items.filter((it) => it && it.selectable === true).map((it) => it.id);
+      if (items.length === 0) {
+        showToast('Sorunlu anahtar bulunamadı.', 'info');
+      } else if (selectableIds.length === 0 || !scanId) {
+        showToast(`${items.length} kayıt incelendi. Eksik dosya tek başına silme kanıtı değildir; yalnızca raporlandı.`, 'info');
+      } else {
+        const res = await api.repairRegistry(scanId, selectableIds);
+        notifyDataMutated();
+        const myOverviewSeq = ++overviewSeq;
+        const nextOv = await api.getToolsOverview(thresholdMb, { refresh: true });
+        if (myOverviewSeq === overviewSeq) {
+          overview = nextOv;
+          pendingLargeCount = null;
+        }
+        showToast(res.repaired > 0 ? `${res.repaired} kayıt defteri anahtarı onarıldı.` : 'Doğrulanmış silme yapılamadı.', 'success');
       }
-      showToast(res.repaired > 0 ? `${res.repaired} kayıt defteri anahtarı onarıldı.` : 'Sorunlu anahtar bulunamadı.', 'success');
     } catch (err) {
       showToast(err.message || 'Kayıt defteri onarımı başarısız.', 'error');
     } finally {
