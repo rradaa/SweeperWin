@@ -8,7 +8,7 @@
 //!   via `SWEEPER_USE_ENV_KNOWN_FOLDERS=1`.
 //! - Includes >= 100 real leftover positives, >= 300 negatives,
 //!   >= 20 positives ONLY discoverable via new V2 sources (15 Associations + 15 Firewall),
-//!   and >= 10 safely selectable positives (12 Default broken LNKs + 1 Manual empty dir).
+//!   > and >= 10 safely selectable positives (12 Default broken LNKs + 1 Manual empty dir).
 //! - Asserts all SPEC §5 transition thresholds directly as test pass conditions.
 
 use std::collections::{HashMap, HashSet};

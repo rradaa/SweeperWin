@@ -726,6 +726,7 @@ fn select_cli_leftovers(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_cli_leftover_cleanup_with<F, Fut>(
     program_name: &str,
     program_id: &str,

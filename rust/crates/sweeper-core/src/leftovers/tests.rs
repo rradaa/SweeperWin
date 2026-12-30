@@ -2,6 +2,8 @@
 //! associations, firewall matching, identity V2 lifecycle, merge invariants,
 //! and cancellation/timeout behavior.
 
+#![allow(clippy::expect_used)]
+
 use super::*;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;

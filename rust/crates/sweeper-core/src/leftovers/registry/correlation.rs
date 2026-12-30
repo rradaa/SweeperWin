@@ -142,7 +142,7 @@ pub fn find_guid_in_binary_chunked(data: &[u8], targets: &HashSet<String>) -> Ve
 /// Extracts UTF-16LE strings from `REG_SZ`, `REG_EXPAND_SZ`, or `REG_MULTI_SZ` raw bytes,
 /// preserving each string in a `REG_MULTI_SZ` separately. Returns `Err` if malformed odd bytes.
 pub fn decode_utf16_strings(reg_type: u32, raw_bytes: &[u8]) -> Result<Vec<String>, &'static str> {
-    if raw_bytes.len() % 2 != 0 {
+    if !raw_bytes.len().is_multiple_of(2) {
         return Err("odd_utf16_byte_length");
     }
     let mut units = Vec::with_capacity(raw_bytes.len() / 2);
@@ -426,6 +426,7 @@ pub fn score_registry_evidence(evidence: &[RegistryEvidence]) -> (u8, LeftoverCo
     (score, confidence, best_by_family.len(), has_direct_65)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn make_evidence(
     family: &str,
     field: RegistryEvidenceField,

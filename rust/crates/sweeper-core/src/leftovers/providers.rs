@@ -1,6 +1,6 @@
 //! Read-only provider abstractions for deterministic testing and Windows discovery.
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{
@@ -85,7 +85,7 @@ pub trait FirewallProvider: Send + Sync {
 
 /// Abstraction over destructive writes so tests can assert zero writes on blocked scenarios.
 pub trait CleanerBackend: Send + Sync {
-    fn delete_fs(&self, path: &PathBuf, permanent: bool) -> std::io::Result<()>;
+    fn delete_fs(&self, path: &Path, permanent: bool) -> std::io::Result<()>;
     fn delete_reg_value(&self, target: &Target, expected_digest: [u8; 32]) -> bool;
     fn delete_task(&self, name: &str) -> bool;
     fn delete_service(&self, name: &str) -> bool;

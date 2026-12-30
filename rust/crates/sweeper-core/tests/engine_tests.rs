@@ -1468,7 +1468,7 @@ async fn leftovers_clean_aborts_registry_deletion_when_backup_fails() {
         };
         let tracker = RegistryProgressTracker::new("bkp-abort", Arc::new(AtomicBool::new(false)));
         let cancel = AtomicBool::new(false);
-        let walk_out = run_walk_on_roots(&backend, &[root_id.clone()], &cfg, &tracker, &cancel);
+        let walk_out = run_walk_on_roots(&backend, std::slice::from_ref(&root_id), &cfg, &tracker, &cancel);
         let Some(val_finding) = walk_out.findings.into_iter().find(|f| {
             matches!(&f.target, Target::Reg { value: Some(v), .. } if v == &val_name)
         }) else {

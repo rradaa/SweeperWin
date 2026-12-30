@@ -1132,11 +1132,10 @@ impl SpillableCandidateStore {
                 return true;
             }
             chunk.insert(t, acc);
-            if chunk.len() >= chunk_cap {
-                if !on_chunk(std::mem::take(&mut chunk)) {
+            if chunk.len() >= chunk_cap
+                && !on_chunk(std::mem::take(&mut chunk)) {
                     return true;
                 }
-            }
         }
         if !chunk.is_empty() {
             if cancel.load(Ordering::Acquire) {
@@ -1171,12 +1170,11 @@ impl SpillableCandidateStore {
                             Ok((t, acc)) => {
                                 let entry = chunk.entry(t).or_default();
                                 Self::merge_accum(entry, acc);
-                                if chunk.len() >= chunk_cap {
-                                    if !on_chunk(std::mem::take(&mut chunk)) {
+                                if chunk.len() >= chunk_cap
+                                    && !on_chunk(std::mem::take(&mut chunk)) {
                                         let _ = std::fs::remove_file(&path);
                                         return true;
                                     }
-                                }
                             }
                             Err(_) => {
                                 *had_error = true;

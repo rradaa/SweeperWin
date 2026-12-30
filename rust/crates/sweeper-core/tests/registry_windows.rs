@@ -80,7 +80,7 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
     let mut disp: u32 = 0;
     let rc = unsafe {
         RegCreateKeyExW(
-            HKEY_CURRENT_USER as *mut c_void,
+            HKEY_CURRENT_USER,
             child_w.as_ptr(),
             0,
             class_w.as_ptr() as *mut u16,
@@ -123,7 +123,7 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
 
     // Use PRODUCTION pre-uninstall inventory capture!
     let cancel = AtomicBool::new(false);
-    let pre_trees = capture_pre_uninstall_registry_inventory(&backend, &[root_id.clone()], &cancel);
+    let pre_trees = capture_pre_uninstall_registry_inventory(&backend, std::slice::from_ref(&root_id), &cancel);
     assert_eq!(pre_trees.len(), 1);
     let mut known_tree_keys: HashMap<String, HashSet<String>> = HashMap::new();
     let mut known_values: HashMap<String, HashSet<String>> = HashMap::new();
@@ -158,7 +158,7 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
     let tracker = RegistryProgressTracker::new("win-acc", Arc::new(AtomicBool::new(false)));
 
     // 1. REAL single-value delete -> verify absent & siblings preserved -> restore -> AlreadyRestored!
-    let val_walk = run_walk_on_roots(&backend, &[root_id.clone()], &cfg, &tracker, &cancel);
+    let val_walk = run_walk_on_roots(&backend, std::slice::from_ref(&root_id), &cfg, &tracker, &cancel);
     let Some(val_finding) = val_walk
         .findings
         .into_iter()
@@ -218,7 +218,7 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
     assert_eq!(vr2[0].status, RegistryItemStatus::AlreadyRestored);
 
     // 2. REAL tree delete -> verify absent -> restore -> verify class name & siblings -> AlreadyRestored!
-    let walk_out = run_walk_on_roots(&backend, &[root_id.clone()], &cfg, &tracker, &cancel);
+    let walk_out = run_walk_on_roots(&backend, std::slice::from_ref(&root_id), &cfg, &tracker, &cancel);
     let Some(tree_finding) = walk_out
         .findings
         .into_iter()
@@ -265,7 +265,7 @@ fn isolated_win32_acceptance_value_tree_class_and_mid_tx_hook() {
     assert_eq!(r2[0].status, RegistryItemStatus::AlreadyRestored);
 
     // 3. REAL mid-transaction concurrent write conflict strictly between last in-tx read and mutations/commit!
-    let conflict_walk = run_walk_on_roots(&backend, &[root_id.clone()], &cfg, &tracker, &cancel);
+    let conflict_walk = run_walk_on_roots(&backend, std::slice::from_ref(&root_id), &cfg, &tracker, &cancel);
     let Some(conflict_tree_finding) = conflict_walk
         .findings
         .into_iter()

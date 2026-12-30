@@ -99,19 +99,17 @@ impl RegKeyId {
             .or_else(|| trimmed.strip_prefix("hklm\\"))
         {
             (Hive::Hklm, None, tail)
-        } else if let Some(tail) = trimmed
+        } else {
+            let tail = trimmed
             .strip_prefix("HKU:\\")
             .or_else(|| trimmed.strip_prefix("hku:\\"))
             .or_else(|| trimmed.strip_prefix("HKU\\"))
-            .or_else(|| trimmed.strip_prefix("hku\\"))
-        {
+            .or_else(|| trimmed.strip_prefix("hku\\"))?;
             let (s, rem) = tail.split_once('\\')?;
             if s.is_empty() {
                 return None;
             }
             (Hive::Hku, Some(s.to_string()), rem)
-        } else {
-            return None;
         };
         let norm = rest.replace('/', "\\").trim_matches('\\').to_string();
         if norm.is_empty() {

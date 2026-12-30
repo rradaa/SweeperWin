@@ -387,6 +387,7 @@ impl RegistryProgressTracker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_counts(
         &self,
         active_branch: Option<&str>,
