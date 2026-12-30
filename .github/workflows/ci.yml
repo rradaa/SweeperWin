@@ -40,8 +40,8 @@ jobs:
       - name: Build frontend
         run: npm run build
 
-      - name: Test leftover grouping
-        run: node --test tests/leftoverGroups.test.js
+      - name: Run frontend tests
+        run: node --test
 
       - name: Seed a per-user uninstall record for the registry backup test
         shell: pwsh

@@ -16,8 +16,10 @@ use sweeper_core::cli_parser::{
     ScanLevel,
 };
 use sweeper_core::leftovers::{
-    clean_leftovers, list_pending_scans, remove_pending_scan, scan_leftovers, LeftoverCleanRequest,
-    LeftoverDeleteMode, LeftoverScanLevel, LeftoverScanRequest,
+    clean_leftovers, is_file_delete_mode_supported, is_file_leftover_category, list_pending_scans,
+    registry::RegistryCoverageState, remove_pending_scan, scan_leftovers, Coverage,
+    LeftoverCleanRequest, LeftoverDeleteMode, LeftoverItem, LeftoverScanLevel,
+    LeftoverScanReport, LeftoverScanRequest,
 };
 use sweeper_core::programs::{
     list_browser_extensions, list_desktop_programs, list_traced_programs, list_uwp_apps,
@@ -662,6 +664,138 @@ fn find_matching_program<'a>(
     candidates.into_iter().next()
 }
 
+#[derive(Debug)]
+struct CliLeftoverSelection {
+    applicable_items: Vec<LeftoverItem>,
+    skipped_unsupported_files: usize,
+    scan_complete: bool,
+    all_items_covered: bool,
+}
+
+#[derive(Debug)]
+struct CliCleanupOutcome {
+    cleanup_ok: bool,
+    should_remove_pending: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    skipped_unsupported_files: usize,
+}
+
+fn is_cli_scan_coverage_complete(report: &LeftoverScanReport) -> bool {
+    report.issues.is_empty()
+        && report
+            .coverage
+            .iter()
+            .all(|c| matches!(c.coverage, Coverage::Complete))
+        && report.registry_coverage.iter().all(|c| {
+            matches!(
+                c.state,
+                RegistryCoverageState::Complete | RegistryCoverageState::Excluded
+            )
+        })
+}
+
+fn select_cli_leftovers(
+    report: LeftoverScanReport,
+    delete_mode: LeftoverDeleteMode,
+) -> CliLeftoverSelection {
+    let scan_complete = is_cli_scan_coverage_complete(&report);
+    let total_items = report.items.len();
+    let file_mode_supported = is_file_delete_mode_supported(delete_mode);
+    let mut applicable_items = Vec::new();
+    let mut skipped_unsupported_files = 0usize;
+
+    for item in report.items {
+        if !(item.decision.selectable && item.selected_by_default) {
+            continue;
+        }
+        if is_file_leftover_category(item.category) && !file_mode_supported {
+            skipped_unsupported_files = skipped_unsupported_files.saturating_add(1);
+            continue;
+        }
+        applicable_items.push(item);
+    }
+
+    let all_items_covered =
+        skipped_unsupported_files == 0 && applicable_items.len() == total_items;
+
+    CliLeftoverSelection {
+        applicable_items,
+        skipped_unsupported_files,
+        scan_complete,
+        all_items_covered,
+    }
+}
+
+async fn execute_cli_leftover_cleanup_with<F, Fut>(
+    program_name: &str,
+    program_id: &str,
+    kind: &str,
+    browser: &str,
+    scan_report: LeftoverScanReport,
+    delete_mode: LeftoverDeleteMode,
+    schedule_locked_on_reboot: bool,
+    label: &str,
+    cleaner: F,
+) -> CliCleanupOutcome
+where
+    F: FnOnce(LeftoverCleanRequest) -> Fut,
+    Fut: std::future::Future<Output = sweeper_core::leftovers::LeftoverCleanReport>,
+{
+    for issue in &scan_report.issues {
+        eprintln!("Incomplete scan: {issue}");
+    }
+    for cov in &scan_report.coverage {
+        if !matches!(cov.coverage, Coverage::Complete) {
+            eprintln!(
+                "Provider {:?} coverage={:?} visited={} issues={:?}",
+                cov.provider, cov.coverage, cov.visited, cov.issues
+            );
+        }
+    }
+
+    let sel = select_cli_leftovers(scan_report, delete_mode);
+    if sel.skipped_unsupported_files > 0 {
+        eprintln!(
+            "Skipped {} leftover file(s): Recycle Bin mode is unsupported.",
+            sel.skipped_unsupported_files
+        );
+    }
+
+    let verified_ok = if sel.applicable_items.is_empty() {
+        println!("{label} [{program_name}]: no applicable leftovers selected for cleanup.");
+        true
+    } else {
+        let expected_ids: Vec<String> = sel.applicable_items.iter().map(|i| i.id.clone()).collect();
+        let report = cleaner(LeftoverCleanRequest {
+            program_name: program_name.to_string(),
+            program_id: program_id.to_string(),
+            kind: kind.to_string(),
+            browser: browser.to_string(),
+            items: sel.applicable_items,
+            delete_mode,
+            schedule_locked_on_reboot,
+            registry_plan: None,
+        })
+        .await;
+        println!(
+            "{label} [{program_name}]: {} removed ({} bytes freed), {} reboot-scheduled, {} failed.",
+            report.deleted_count,
+            report.bytes_freed,
+            report.scheduled_for_reboot.len(),
+            report.failed_items.len()
+        );
+        report.is_completely_verified(&expected_ids)
+    };
+
+    let cleanup_ok = sel.skipped_unsupported_files == 0 && verified_ok;
+    let should_remove_pending = cleanup_ok && sel.scan_complete && sel.all_items_covered;
+    CliCleanupOutcome {
+        cleanup_ok,
+        should_remove_pending,
+        skipped_unsupported_files: sel.skipped_unsupported_files,
+    }
+}
+
 async fn execute_standard_uninstall(
     program_name: String,
     install_path: Option<String>,
@@ -746,49 +880,20 @@ async fn execute_standard_uninstall(
     )
     .await;
 
-    for issue in &scan_report.issues {
-        eprintln!("Incomplete scan: {issue}");
-    }
-    for cov in &scan_report.coverage {
-        if !matches!(cov.coverage, sweeper_core::leftovers::Coverage::Complete) {
-            eprintln!(
-                "Provider {:?} coverage={:?} visited={} issues={:?}",
-                cov.provider, cov.coverage, cov.visited, cov.issues
-            );
-        }
-    }
-    let selected: Vec<_> = scan_report
-        .items
-        .into_iter()
-        .filter(|item| item.decision.selectable && item.selected_by_default)
-        .collect();
-
-    if selected.is_empty() {
-        println!("Leftover scan complete: no leftovers selected for cleanup.");
-        return ExitCode::SUCCESS;
-    }
-
-    let clean_report = clean_leftovers(LeftoverCleanRequest {
-        program_name: target.name.clone(),
-        program_id: target.id.clone(),
-        kind: target.kind.clone(),
-        browser: String::new(),
-        items: selected,
-        delete_mode: LeftoverDeleteMode::RecycleBin,
-        schedule_locked_on_reboot: true,
-    registry_plan: None,
-    })
+    let cleanup = execute_cli_leftover_cleanup_with(
+        &target.name,
+        &target.id,
+        &target.kind,
+        "",
+        scan_report,
+        LeftoverDeleteMode::RecycleBin,
+        true,
+        "Leftovers cleaned",
+        clean_leftovers,
+    )
     .await;
 
-    println!(
-        "Leftovers cleaned: {} removed ({} bytes freed), {} reboot-scheduled, {} failed.",
-        clean_report.deleted_count,
-        clean_report.bytes_freed,
-        clean_report.scheduled_for_reboot.len(),
-        clean_report.failed_items.len()
-    );
-
-    if clean_report.deleted_count == 0 && !clean_report.failed_items.is_empty() {
+    if !cleanup.cleanup_ok {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
@@ -914,66 +1019,26 @@ async fn execute_traced_uninstall(log_name: String, opts: GlobalOptions) -> Exit
         .collect();
 
     let scan_report = scan_leftovers(scan_req, &other_programs).await;
-    for issue in &scan_report.issues {
-        eprintln!("Incomplete scan: {issue}");
-    }
-    for cov in &scan_report.coverage {
-        if !matches!(cov.coverage, sweeper_core::leftovers::Coverage::Complete) {
-            eprintln!(
-                "Provider {:?} coverage={:?} visited={} issues={:?}",
-                cov.provider, cov.coverage, cov.visited, cov.issues
-            );
-        }
-    }
-    let pending_resolved = scan_report.issues.is_empty()
-        && scan_report
-            .items
-            .iter()
-            .all(|i| i.selected_by_default && i.decision.selectable);
-    let selected: Vec<_> = scan_report
-        .items
-        .into_iter()
-        .filter(|i| i.decision.selectable && i.selected_by_default)
-        .collect();
-
-    let clean_report = if selected.is_empty() {
-        println!("No traced leftovers selected for \"{target_name}\".");
-        None
-    } else {
-        let report = clean_leftovers(LeftoverCleanRequest {
-            program_name: target_name.clone(),
-            program_id: target_id,
-            kind: target_kind,
-            browser: target_browser,
-            items: selected,
-            delete_mode: LeftoverDeleteMode::RecycleBin,
-            schedule_locked_on_reboot: true,
-        registry_plan: None,
-        })
-        .await;
-        println!(
-            "Traced leftovers cleaned: {} removed ({} bytes freed), {} failed.",
-            report.deleted_count,
-            report.bytes_freed,
-            report.failed_items.len()
-        );
-        Some(report)
-    };
+    let cleanup = execute_cli_leftover_cleanup_with(
+        &target_name,
+        &target_id,
+        &target_kind,
+        &target_browser,
+        scan_report,
+        LeftoverDeleteMode::RecycleBin,
+        true,
+        "Traced leftovers cleaned",
+        clean_leftovers,
+    )
+    .await;
 
     if let Some(pid) = pending_id_to_remove {
-        let fully_ok = clean_report
-            .as_ref()
-            .map(|r| r.failed_items.is_empty() && !r.registry_backup_aborted)
-            .unwrap_or(true);
-        if fully_ok && pending_resolved {
+        if cleanup.should_remove_pending {
             let _ = remove_pending_scan(&pid).await;
         }
     }
 
-    if clean_report
-        .as_ref()
-        .is_some_and(|r| r.deleted_count == 0 && !r.failed_items.is_empty())
-    {
+    if !cleanup.cleanup_ok {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
@@ -1116,30 +1181,20 @@ async fn execute_windows_apps(app_names: Vec<String>, opts: GlobalOptions) -> Ex
             &desktop_programs,
         )
         .await;
-        for issue in &scan_report.issues {
-            eprintln!("Incomplete scan: {issue}");
-        }
-        let selected: Vec<_> = scan_report
-            .items
-            .into_iter()
-            .filter(|i| i.decision.selectable && i.selected_by_default)
-            .collect();
-        if !selected.is_empty() {
-            let clean = clean_leftovers(LeftoverCleanRequest {
-                program_name: app.name.clone(),
-                program_id: app.id.clone(),
-                kind: app.kind.clone(),
-                browser: String::new(),
-                items: selected,
-                delete_mode: LeftoverDeleteMode::RecycleBin,
-                schedule_locked_on_reboot: true,
-            registry_plan: None,
-            })
-            .await;
-            println!(
-                "Leftovers [{}]: {} removed ({} bytes freed).",
-                app.name, clean.deleted_count, clean.bytes_freed
-            );
+        let cleanup = execute_cli_leftover_cleanup_with(
+            &app.name,
+            &app.id,
+            &app.kind,
+            "",
+            scan_report,
+            LeftoverDeleteMode::RecycleBin,
+            true,
+            "Leftovers",
+            clean_leftovers,
+        )
+        .await;
+        if !cleanup.cleanup_ok {
+            any_failed = true;
         }
     }
 
@@ -1598,5 +1653,237 @@ mod tests {
         let xls = format_export_xls(&sample);
         assert!(xls.contains("&#39;=HYPERLINK"));
         assert!(xls.contains("&lt;script&gt;"));
+    }
+
+    fn fake_item(id: &str, category: sweeper_core::leftovers::LeftoverCategory, selected: bool) -> LeftoverItem {
+        let mut decision = sweeper_core::leftovers::Decision::default();
+        decision.selectable = true;
+        LeftoverItem {
+            decision,
+            id: id.into(),
+            category,
+            kind: "test".into(),
+            path: format!("path/{id}"),
+            size_bytes: 10,
+            confidence: sweeper_core::leftovers::LeftoverConfidence::Certain,
+            score: 95,
+            selected_by_default: selected,
+            reason: "test".into(),
+            match_detail: String::new(),
+            risk_flags: Vec::new(),
+            registry: None,
+        }
+    }
+
+    fn fake_scan_report(items: Vec<LeftoverItem>, issues: Vec<String>) -> LeftoverScanReport {
+        LeftoverScanReport {
+            issues,
+            coverage: Vec::new(),
+            registry_coverage: Vec::new(),
+            registry_total: 0,
+            registry_next_cursor: None,
+            program_name: "Demo".into(),
+            level: LeftoverScanLevel::Safe,
+            items,
+            total_bytes: 0,
+            duration_ms: 1,
+            protected_publishers: Vec::new(),
+            registry_plan: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn cli_leftover_cleanup_skips_unsupported_files_without_empty_call() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use sweeper_core::leftovers::{
+            LeftoverCategory, LeftoverCleanReport, LeftoverVerificationItem,
+            LeftoverVerificationStatus,
+        };
+
+        // Only unsupported files -> 0 cleaner calls, cleanup_ok = false, keep pending.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let outcome = execute_cli_leftover_cleanup_with(
+            "Demo",
+            "demo",
+            "desktop",
+            "",
+            fake_scan_report(
+                vec![fake_item("f-1", LeftoverCategory::FileSystem, true)],
+                Vec::new(),
+            ),
+            LeftoverDeleteMode::RecycleBin,
+            true,
+            "Leftovers",
+            move |_| {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                async {
+                    LeftoverCleanReport {
+                        deleted_count: 0,
+                        bytes_freed: 0,
+                        scheduled_for_reboot: Vec::new(),
+                        failed_items: Vec::new(),
+                        registry_backup_file: None,
+                        registry_backup_aborted: false,
+                        registry_results: Vec::new(),
+                        registry_backup_id: None,
+                        cancelled: false,
+                        verification: Vec::new(),
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(outcome.skipped_unsupported_files, 1);
+        assert!(!outcome.cleanup_ok);
+        assert!(!outcome.should_remove_pending);
+
+        // Mixed: unsupported file + applicable system item -> cleaner gets ONLY system item.
+        let mut captured_ids = Vec::new();
+        let outcome = execute_cli_leftover_cleanup_with(
+            "Demo",
+            "demo",
+            "desktop",
+            "",
+            fake_scan_report(
+                vec![
+                    fake_item("f-1", LeftoverCategory::Shortcut, true),
+                    fake_item("t-1", LeftoverCategory::ScheduledTask, true),
+                ],
+                Vec::new(),
+            ),
+            LeftoverDeleteMode::RecycleBin,
+            true,
+            "Leftovers",
+            |req| {
+                captured_ids = req.items.iter().map(|i| i.id.clone()).collect();
+                async {
+                    LeftoverCleanReport {
+                        deleted_count: 1,
+                        bytes_freed: 0,
+                        scheduled_for_reboot: Vec::new(),
+                        failed_items: Vec::new(),
+                        registry_backup_file: None,
+                        registry_backup_aborted: false,
+                        registry_results: Vec::new(),
+                        registry_backup_id: None,
+                        cancelled: false,
+                        verification: vec![LeftoverVerificationItem {
+                            item_id: "t-1".into(),
+                            path: "path/t-1".into(),
+                            status: LeftoverVerificationStatus::Removed,
+                            detail: "ok".into(),
+                        }],
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(captured_ids, vec!["t-1"]);
+        assert_eq!(outcome.skipped_unsupported_files, 1);
+        assert!(!outcome.cleanup_ok);
+        assert!(!outcome.should_remove_pending);
+
+        // Applicable system item fully verified & complete coverage -> ok and clear pending.
+        let outcome = execute_cli_leftover_cleanup_with(
+            "Demo",
+            "demo",
+            "desktop",
+            "",
+            fake_scan_report(
+                vec![fake_item("t-1", LeftoverCategory::ScheduledTask, true)],
+                Vec::new(),
+            ),
+            LeftoverDeleteMode::RecycleBin,
+            true,
+            "Leftovers",
+            |_| async {
+                LeftoverCleanReport {
+                    deleted_count: 0,
+                    bytes_freed: 0,
+                    scheduled_for_reboot: Vec::new(),
+                    failed_items: Vec::new(),
+                    registry_backup_file: None,
+                    registry_backup_aborted: false,
+                    registry_results: Vec::new(),
+                    registry_backup_id: None,
+                    cancelled: false,
+                    verification: vec![LeftoverVerificationItem {
+                        item_id: "t-1".into(),
+                        path: "path/t-1".into(),
+                        status: LeftoverVerificationStatus::AlreadyMissing,
+                        detail: "Zaten yok".into(),
+                    }],
+                }
+            },
+        )
+        .await;
+        assert!(outcome.cleanup_ok);
+        assert!(outcome.should_remove_pending);
+
+        // Empty complete scan -> 0 calls, cleanup_ok = true, should_remove_pending = true.
+        let empty_calls = Arc::new(AtomicUsize::new(0));
+        let empty_ref = Arc::clone(&empty_calls);
+        let outcome = execute_cli_leftover_cleanup_with(
+            "Demo",
+            "demo",
+            "desktop",
+            "",
+            fake_scan_report(Vec::new(), Vec::new()),
+            LeftoverDeleteMode::RecycleBin,
+            true,
+            "Leftovers",
+            move |_| {
+                empty_ref.fetch_add(1, Ordering::SeqCst);
+                async {
+                    LeftoverCleanReport {
+                        deleted_count: 0,
+                        bytes_freed: 0,
+                        scheduled_for_reboot: Vec::new(),
+                        failed_items: Vec::new(),
+                        registry_backup_file: None,
+                        registry_backup_aborted: false,
+                        registry_results: Vec::new(),
+                        registry_backup_id: None,
+                        cancelled: false,
+                        verification: Vec::new(),
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(empty_calls.load(Ordering::SeqCst), 0);
+        assert!(outcome.cleanup_ok);
+        assert!(outcome.should_remove_pending);
+
+        // Incomplete coverage keeps pending scan even when empty.
+        let outcome = execute_cli_leftover_cleanup_with(
+            "Demo",
+            "demo",
+            "desktop",
+            "",
+            fake_scan_report(Vec::new(), vec!["timeout".into()]),
+            LeftoverDeleteMode::RecycleBin,
+            true,
+            "Leftovers",
+            |_| async {
+                LeftoverCleanReport {
+                    deleted_count: 0,
+                    bytes_freed: 0,
+                    scheduled_for_reboot: Vec::new(),
+                    failed_items: Vec::new(),
+                    registry_backup_file: None,
+                    registry_backup_aborted: false,
+                    registry_results: Vec::new(),
+                    registry_backup_id: None,
+                    cancelled: false,
+                    verification: Vec::new(),
+                }
+            },
+        )
+        .await;
+        assert!(outcome.cleanup_ok);
+        assert!(!outcome.should_remove_pending);
     }
 }

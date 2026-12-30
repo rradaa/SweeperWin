@@ -137,6 +137,18 @@ pub fn evaluate_registry_policy(
     if ctx.is_protected_launcher {
         return PolicyDecision::report_only("protected_launcher");
     }
+    let display_for_guard = match value_name {
+        Some("") => format!("{}::(Varsayılan)", key.display_path()),
+        Some(vn) => format!("{}::{vn}", key.display_path()),
+        None => key.display_path(),
+    };
+    if crate::programs::is_protected_launcher_registry_path(
+        &display_for_guard,
+        ctx.program_name,
+        "",
+    ) {
+        return PolicyDecision::report_only("protected_launcher_registry");
+    }
     if !ctx.pre_uninstall_verified {
         return PolicyDecision::report_only("unverified_identity");
     }

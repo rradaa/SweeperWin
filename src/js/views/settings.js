@@ -450,13 +450,13 @@ export function renderSettings(container) {
           <h2 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Kaldırma Güvenliği</h2>
           <div class="p-md rounded-md bg-light-surface-container/70 dark:bg-dark-surface-container-high/60 flex flex-col gap-sm">
             <div class="flex items-center justify-between gap-md flex-wrap">
-              <span class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Varsayılan Silme Yöntemi</span>
+              <span class="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">Kalıntı dosyaları</span>
               <div class="sw-pill-bar flex items-center gap-xs p-xs rounded-full">
-                ${pillOption('data-del-mode', 'recycle_bin', 'Çöp Kutusu (Önerilen)', !isPerm)}
-                ${pillOption('data-del-mode', 'permanent', 'Kalıcı Sil', isPerm)}
+                ${pillOption('data-del-mode', 'recycle_bin', 'Dosyaları koru', !isPerm)}
+                ${pillOption('data-del-mode', 'permanent', 'Kalıcı silmeyi incele', isPerm)}
               </div>
             </div>
-            ${isPerm ? `<span class="font-body text-body-sm text-warning">Uyarı: Kalıcı silinen dosyalar Geri Dönüşüm Kutusu'na gönderilmez ve geri alınamaz.</span>` : ''}
+            ${isPerm ? `<span class="font-body text-body-sm text-warning">Kalıcı silinen dosyalar Geri Dönüşüm Kutusu'na gönderilmez ve geri alınamaz.</span>` : ''}
           </div>
           ${toggleSwitchHtml('set-check-running', s.checkRunningProcesses, 'Çalışan süreçleri kontrol et ve sor', 'Kaldırma öncesi uygulama dosyaları açıksa kullanıcı onayı ister.')}
           ${toggleSwitchHtml('set-pre-rp', s.preUninstallRestorePoint, 'Kaldırma öncesi Geri Yükleme Noktası', 'Opsiyonel Windows Sistem Geri Yükleme Noktası oluşturur.')}

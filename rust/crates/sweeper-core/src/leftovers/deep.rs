@@ -347,18 +347,28 @@ pub(super) fn virtual_store(local: &Path, install: &Path) -> Option<LeftoverItem
 }
 
 pub(super) fn excluded_paths(settings: &crate::settings::AppSettings) -> Vec<String> {
-    settings
-        .excluded_paths
-        .iter()
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| {
-            let raw = s.trim().trim_start_matches(r"\\?\");
-            normalize_lexical(Path::new(raw))
-                .to_string_lossy()
-                .replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_lowercase()
-        })
-        .filter(|s| s.len() > 2)
-        .collect()
+    let mut out: Vec<String> = Vec::new();
+    for s in &settings.excluded_paths {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let raw = trimmed.trim_start_matches(r"\\?\");
+        let norm = normalize_lexical(Path::new(raw))
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+        if norm.len() > 2 && !out.contains(&norm) {
+            out.push(norm.clone());
+        }
+        #[cfg(windows)]
+        if let Ok(long_path) = crate::windows_system::resolve_long_path_no_follow(Path::new(raw)) {
+            let long_norm = crate::windows_system::comparable_windows_path(&long_path);
+            if long_norm.len() > 2 && !out.contains(&long_norm) {
+                out.push(long_norm);
+            }
+        }
+    }
+    out
 }

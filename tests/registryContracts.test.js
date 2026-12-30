@@ -5,6 +5,10 @@ import {
   formatRegistryValueLabel,
   isNewerProgress,
 } from '../src/js/views/leftoverGroups.js';
+import {
+  classifyLeftoverCleanError,
+  shouldApplyLeftoverPage,
+} from '../src/js/operationModel.js';
 
 test('registry items are never auto-selected by bulk recommend', () => {
   const regItem = {
@@ -40,4 +44,20 @@ test('registry pagination contract preserves cursor and non-empty pages', () => 
   assert.equal(page1.registryNextCursor, '200');
   assert.equal(page2.items.length, 1);
   assert.equal(page2.registryNextCursor, null);
+});
+
+test('registry pagination drops stale responses and handles expired preview codes', () => {
+  assert.equal(shouldApplyLeftoverPage(1, 1, 's1', 's1', '200', '200'), true);
+  assert.equal(shouldApplyLeftoverPage(2, 1, 's1', 's1', '200', '200'), false);
+  assert.equal(shouldApplyLeftoverPage(1, 1, 's2', 's1', '200', '200'), false);
+  assert.equal(shouldApplyLeftoverPage(1, 1, 's1', 's1', '400', '200'), false);
+
+  assert.deepEqual(
+    classifyLeftoverCleanError({ status: 409, code: 'scan_expired' }),
+    { kind: 'expired', consumePreview: true, clearSelection: false },
+  );
+  assert.deepEqual(
+    classifyLeftoverCleanError({ status: 409, code: 'scan_not_found' }),
+    { kind: 'expired', consumePreview: true, clearSelection: false },
+  );
 });

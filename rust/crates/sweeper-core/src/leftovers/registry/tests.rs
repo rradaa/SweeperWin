@@ -1859,3 +1859,135 @@ fn round3_review9_reinstalled_program_blocks_restore() {
     assert_eq!(rres[0].status, RegistryItemStatus::RestoreConflict);
     assert_eq!(rres[0].reason_code, "program_reinstalled_conflict");
 }
+
+#[test]
+fn steam_game_walk_protects_valve_and_steam_client_but_keeps_game_entries() {
+    let backend = MockBackend::new(false);
+    let valve_key = sample_key(Hive::Hkcu, View::Shared, AccessView::Native, r"Software\Valve");
+    let steam_key = sample_key(
+        Hive::Hkcu,
+        View::Shared,
+        AccessView::Native,
+        r"Software\Valve\Steam",
+    );
+    let steam_apps_key = sample_key(
+        Hive::Hkcu,
+        View::Shared,
+        AccessView::Native,
+        r"Software\Valve\Steam\Apps\730",
+    );
+    let steam_wow_key = sample_key(
+        Hive::Hklm,
+        View::X86,
+        AccessView::X86,
+        r"SOFTWARE\Valve\Steam",
+    );
+    let run_key = sample_key(
+        Hive::Hkcu,
+        View::Shared,
+        AccessView::Native,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+    );
+    let game_key = sample_key(
+        Hive::Hkcu,
+        View::Shared,
+        AccessView::Native,
+        r"Software\Valve\Counter-Strike 2",
+    );
+    let uninstall_key = sample_key(
+        Hive::Hklm,
+        View::X64,
+        AccessView::X64,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 730",
+    );
+    let cs2_exe = r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe";
+
+    if let Ok(mut s) = backend.0.lock() {
+        s.set_sz(&valve_key, "Install", r"C:\Program Files (x86)\Steam");
+        s.set_sz(&steam_key, "SteamExe", r"C:\Program Files (x86)\Steam\steam.exe");
+        s.set_sz(&steam_apps_key, "Name", "Counter-Strike 2");
+        s.set_sz(&steam_wow_key, "InstallPath", r"C:\Program Files (x86)\Steam");
+        s.set_sz(&run_key, "Steam", r#""C:\Program Files (x86)\Steam\steam.exe" -silent"#);
+        s.set_sz(&game_key, "InstallPath", cs2_exe);
+        s.set_sz(&uninstall_key, "DisplayName", "Counter-Strike 2");
+        s.set_sz(
+            &uninstall_key,
+            "InstallLocation",
+            r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive",
+        );
+    }
+
+    let game_cfg = WalkConfig {
+        program_name: "Counter-Strike 2".into(),
+        program_id: "Steam App 730".into(),
+        publisher: "Valve".into(),
+        install_location: r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive".into(),
+        executables: vec![cs2_exe.into()],
+        msi_product_code: None,
+        pre_uninstall_verified: true,
+        uninstall_succeeded: true,
+        uninstall_absence_proven: true,
+        pre_uninstall_registration: Some(uninstall_key.clone()),
+        pre_uninstall_known_tree_keys: std::collections::HashMap::new(),
+        pre_uninstall_known_values: std::collections::HashMap::new(),
+        inventory_complete: true,
+        is_msi_product: false,
+        is_system_component: false,
+        is_protected_launcher: false,
+        has_active_conflict: false,
+        tokens: vec!["counter-strike 2".into()],
+        spill_threshold_entries: 1000,
+    };
+
+    let cancel = AtomicBool::new(false);
+    let tracker = RegistryProgressTracker::new("steam-reg-guard", Arc::new(AtomicBool::new(false)));
+    let out = super::walk::run_walk_on_roots(
+        &backend,
+        &[valve_key.clone(), steam_wow_key.clone(), run_key.clone(), uninstall_key.clone()],
+        &game_cfg,
+        &tracker,
+        &cancel,
+    );
+
+    let paths: Vec<String> = out
+        .findings
+        .iter()
+        .map(|f| match &f.target {
+            Target::Reg { key, value: Some(v) } => format!("{}::{v}", key.display_path()),
+            Target::Reg { key, value: None } => key.display_path(),
+            _ => String::new(),
+        })
+        .collect();
+
+    assert!(
+        !paths.iter().any(|p| p.eq_ignore_ascii_case(r"HKCU:\Software\Valve")),
+        "Valve root leaked: {paths:?}"
+    );
+    assert!(
+        !paths.iter().any(|p| p.to_ascii_lowercase().starts_with(r"hkcu:\software\valve::")),
+        "Valve direct value leaked: {paths:?}"
+    );
+    assert!(
+        !paths.iter().any(|p| p.to_ascii_lowercase().contains(r"\software\valve\steam")),
+        "Steam client key leaked: {paths:?}"
+    );
+    assert!(
+        !paths.iter().any(|p| p.to_ascii_lowercase().contains(r"\run::steam")),
+        "Run::Steam leaked: {paths:?}"
+    );
+    assert!(
+        paths.iter().any(|p| p.to_ascii_lowercase().contains(r"\software\valve\counter-strike 2")),
+        "Game-specific key should still be discovered: {paths:?}"
+    );
+    assert!(
+        paths.iter().any(|p| p.to_ascii_lowercase().contains(r"\uninstall\steam app 730")),
+        "Game Uninstall key should still be discovered: {paths:?}"
+    );
+
+    // Uninstalling Steam client itself MUST allow HKCU:\Software\Valve\Steam.
+    assert!(!crate::programs::is_protected_launcher_registry_path(
+        r"HKCU:\Software\Valve\Steam",
+        "Steam",
+        "Steam",
+    ));
+}

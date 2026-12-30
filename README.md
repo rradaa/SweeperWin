@@ -8,7 +8,7 @@ Local-first Windows uninstaller, automated deep leftover scanner, transactional 
 
 ## Release
 
-- **Latest Version:** `v0.1.3` (Windows packages & CLI: `0.1.3`)
+- **Latest Version:** `v0.1.4` (Windows packages & CLI: `0.1.4`)
 - **Platform:** Windows 10 / 11 (x64)
 - **License:** [MIT License](LICENSE)
 

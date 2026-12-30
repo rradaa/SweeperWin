@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { resolveLang } from './i18n.js';
+import { DEFAULT_DASHBOARD_CATEGORIES } from './operationModel.js';
 import { applyAppearance, DEFAULT_APPEARANCE } from './theme.js';
 
 export const DEFAULT_APP_SETTINGS = {
@@ -36,16 +37,32 @@ export const state = {
   updateResult: null,
   updateInstallStatus: null,
   updateDismissed: false,
-  selectedCategories: new Set([
-    'windows_temp',
-    'user_temp',
-    'browser_cache',
-    'windows_update',
-  ]),
+  selectedCategories: new Set(DEFAULT_DASHBOARD_CATEGORIES),
   toast: null,
   pendingScans: [],
   pendingBannerDismissed: false,
+  // Target-scoped session operations & results (survive view navigation)
+  operations: new Map(), // key -> { target, operationId, phase, startedAt, result }
+  dashboardResult: null,
+  dashboardScanInvalidated: false,
 };
+
+export function setOperationRecord(key, record) {
+  if (!key) return;
+  if (!record) {
+    state.operations.delete(key);
+    return;
+  }
+  state.operations.set(key, record);
+}
+
+export function getOperationRecord(key) {
+  return state.operations.get(key) || null;
+}
+
+export function clearOperationRecord(key) {
+  state.operations.delete(key);
+}
 
 const listeners = new Set();
 

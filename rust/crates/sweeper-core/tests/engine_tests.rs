@@ -1311,7 +1311,8 @@ async fn leftovers_clean_aborts_registry_deletion_when_backup_fails() {
         LeftoverDeleteMode, LeftoverItem, LeftoverVerificationStatus,
     };
 
-    let req = LeftoverCleanRequest {
+    // Part 1: Without a verified server-side RegistryPlan, writes are blocked BEFORE backup.
+    let no_plan_req = LeftoverCleanRequest {
         program_name: "TestAbortApp".into(),
         program_id: String::new(),
         kind: String::new(),
@@ -1329,26 +1330,215 @@ async fn leftovers_clean_aborts_registry_deletion_when_backup_fails() {
             reason: "Uninstall kaydı".into(),
             match_detail: "test".into(),
             risk_flags: Vec::new(),
-        registry: None,
+            registry: None,
         }],
         delete_mode: LeftoverDeleteMode::RecycleBin,
         schedule_locked_on_reboot: false,
-    registry_plan: None,
+        registry_plan: None,
     };
 
-    let report = clean_leftovers(req).await;
+    let no_plan_report = clean_leftovers(no_plan_req).await;
+    assert!(!no_plan_report.registry_backup_aborted);
+    assert!(no_plan_report.registry_backup_file.is_none());
+    assert!(no_plan_report.registry_backup_id.is_none());
+    assert_eq!(no_plan_report.deleted_count, 0);
+    assert_eq!(no_plan_report.failed_items.len(), 1);
+    assert_eq!(no_plan_report.verification.len(), 1);
+    assert_eq!(
+        no_plan_report.verification[0].status,
+        LeftoverVerificationStatus::Kept
+    );
+    assert_eq!(no_plan_report.registry_results.len(), 1);
+    assert_eq!(
+        no_plan_report.registry_results[0].reason_code,
+        "missing_registry_plan"
+    );
+    assert_eq!(
+        no_plan_report.registry_results[0].status,
+        sweeper_core::leftovers::registry::RegistryItemStatus::Protected
+    );
+
+    // Part 2 (Windows): With a real verified RegistryPlan, a real backup write failure aborts
+    // the batch with registry_backup_aborted = true and performs zero writes to the registry.
     #[cfg(windows)]
     {
+        use std::collections::HashMap;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        use sweeper_core::leftovers::registry::plan::build_registry_plan;
+        use sweeper_core::leftovers::registry::walk::{run_walk_on_roots, WalkConfig};
+        use sweeper_core::leftovers::registry::windows::WindowsRegistryBackend;
+        use sweeper_core::leftovers::registry::{
+            PlanSource, RegistryBackend, RegistryItemStatus, RegistryOperation,
+            RegistryProgressTracker,
+        };
+        use sweeper_core::leftovers::{AccessView, Hive, RegKeyId, Target, View};
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS};
+        use winreg::RegKey;
+
+        let _env_guard = ENV_LOCK.lock().await;
+        struct EnvRestoreGuard {
+            prev: Option<String>,
+        }
+        impl Drop for EnvRestoreGuard {
+            fn drop(&mut self) {
+                match &self.prev {
+                    Some(v) => std::env::set_var("SWEEPER_DATA_DIR", v),
+                    None => std::env::remove_var("SWEEPER_DATA_DIR"),
+                }
+            }
+        }
+        let _restore_env = EnvRestoreGuard {
+            prev: std::env::var("SWEEPER_DATA_DIR").ok(),
+        };
+
+        let tmp = match tempfile::tempdir() {
+            Ok(d) => d,
+            Err(e) => panic!("failed to create tempdir: {e}"),
+        };
+        // Create a regular file at <SWEEPER_DATA_DIR>/Backups so create_dir_all fails deterministically.
+        if let Err(e) = std::fs::write(tmp.path().join("Backups"), b"not-a-directory") {
+            panic!("failed to create blocking Backups file: {e}");
+        }
+        std::env::set_var("SWEEPER_DATA_DIR", tmp.path());
+
+        let nonce = format!("{:x}", rand::random::<u64>());
+        let vendor_sub = r"Software\SweeperWinTestVendor";
+        let app_name = format!("SweeperWinBackupAbortTest_{nonce}");
+        let root_sub = format!(r"{vendor_sub}\{app_name}");
+
+        struct RegCleanupGuard(String);
+        impl Drop for RegCleanupGuard {
+            fn drop(&mut self) {
+                let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+                let _ = hkcu.delete_subkey_all(&self.0);
+            }
+        }
+        let _cleanup = RegCleanupGuard(root_sub.clone());
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let Ok((root_k, _)) = hkcu.create_subkey_with_flags(&root_sub, KEY_ALL_ACCESS) else {
+            panic!("failed to create isolated HKCU backup-abort fixture key");
+        };
+        let fake_install = format!(r"C:\Program Files\SweeperWinBackupAbortNonExistent_{nonce}");
+        let fake_exe = format!(r"{fake_install}\abortapp.exe");
+        let val_name = format!(r"{fake_install}\launcher");
+        assert!(root_k
+            .set_value(&val_name, &format!(r#""{fake_exe}""#))
+            .is_ok());
+        assert!(root_k
+            .set_value("ExePath", &format!(r#""{fake_exe}""#))
+            .is_ok());
+        assert!(root_k.set_value("InstallDir", &fake_install).is_ok());
+        assert!(root_k.set_value("SiblingKeep", &"preserve-me").is_ok());
+        drop(root_k);
+
+        let backend = WindowsRegistryBackend::new();
+        let root_id = RegKeyId {
+            hive: Hive::Hkcu,
+            sid: None,
+            view: View::Shared,
+            access_view: AccessView::Native,
+            subkey: root_sub.clone(),
+            subkey_utf16: root_sub
+                .split('\\')
+                .map(|s| s.encode_utf16().collect())
+                .collect(),
+        };
+        let cfg = WalkConfig {
+            program_name: app_name.clone(),
+            program_id: app_name.clone(),
+            publisher: "SweeperWinTestVendor".into(),
+            install_location: fake_install.clone(),
+            executables: vec![fake_exe.clone()],
+            msi_product_code: None,
+            pre_uninstall_verified: true,
+            uninstall_succeeded: true,
+            uninstall_absence_proven: true,
+            pre_uninstall_registration: None,
+            pre_uninstall_known_tree_keys: HashMap::new(),
+            pre_uninstall_known_values: HashMap::new(),
+            inventory_complete: true,
+            is_msi_product: false,
+            is_system_component: false,
+            is_protected_launcher: false,
+            has_active_conflict: false,
+            tokens: vec![app_name.to_ascii_lowercase()],
+            spill_threshold_entries: 1000,
+        };
+        let tracker = RegistryProgressTracker::new("bkp-abort", Arc::new(AtomicBool::new(false)));
+        let cancel = AtomicBool::new(false);
+        let walk_out = run_walk_on_roots(&backend, &[root_id.clone()], &cfg, &tracker, &cancel);
+        let Some(val_finding) = walk_out.findings.into_iter().find(|f| {
+            matches!(&f.target, Target::Reg { value: Some(v), .. } if v == &val_name)
+        }) else {
+            panic!("expected walk to discover selectable backup-abort value");
+        };
+        assert!(val_finding.selectable);
+        assert_eq!(val_finding.operation, RegistryOperation::DeleteValue);
+
+        let item_id = "lo_test_bkp_abort_val".to_string();
+        let mut plan = build_registry_plan(
+            "plan-bkp-abort".into(),
+            backend.current_user_sid().unwrap_or_default(),
+            PlanSource::Leftovers,
+            app_name.clone(),
+            app_name.clone(),
+            "SweeperWinTestVendor".into(),
+            fake_install,
+            vec![fake_exe],
+            None,
+            false,
+            true,
+            None,
+            true,
+            vec![(item_id.clone(), val_finding)],
+        );
+        plan.uninstall_succeeded = true;
+        plan.uninstall_absence_proven = true;
+
+        let req = LeftoverCleanRequest {
+            program_name: app_name,
+            program_id: root_sub.clone(),
+            kind: "desktop".into(),
+            browser: String::new(),
+            items: vec![LeftoverItem {
+                decision: Default::default(),
+                id: item_id,
+                category: LeftoverCategory::Registry,
+                kind: "registry_value".into(),
+                path: format!("{}::{val_name}", root_id.display_path()),
+                size_bytes: 0,
+                confidence: LeftoverConfidence::Certain,
+                score: 100,
+                selected_by_default: false,
+                reason: "test".into(),
+                match_detail: "test".into(),
+                risk_flags: Vec::new(),
+                registry: None,
+            }],
+            delete_mode: LeftoverDeleteMode::Permanent,
+            schedule_locked_on_reboot: false,
+            registry_plan: Some(plan),
+        };
+
+        let report = clean_leftovers(req).await;
         assert!(report.registry_backup_aborted);
         assert!(report.registry_backup_file.is_none());
+        assert!(report.registry_backup_id.is_none());
         assert_eq!(report.deleted_count, 0);
         assert_eq!(report.failed_items.len(), 1);
         assert_eq!(report.verification.len(), 1);
         assert_eq!(report.verification[0].status, LeftoverVerificationStatus::Kept);
-    }
-    #[cfg(not(windows))]
-    {
-        assert_eq!(report.verification.len(), 1);
+        assert_eq!(report.registry_results.len(), 1);
+        assert_eq!(
+            report.registry_results[0].status,
+            RegistryItemStatus::BackupFailed
+        );
+        assert_eq!(report.registry_results[0].reason_code, "backup_failed");
+        // Confirm zero registry mutations occurred.
+        assert!(backend.read_value(&root_id, &val_name).is_ok());
+        assert!(backend.read_value(&root_id, "SiblingKeep").is_ok());
     }
 }
 

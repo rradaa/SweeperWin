@@ -214,34 +214,54 @@ pub(crate) fn compute_verdict(
     }
 }
 
-pub(super) fn remove_permanent(item: &LeftoverItem, job: &Job) -> std::io::Result<()> {
-    let interrupted = || std::io::Error::from(std::io::ErrorKind::Interrupted);
-    let proof = item.decision.proof.as_ref().ok_or_else(interrupted)?;
+#[derive(Debug)]
+pub(super) enum PermanentRemoveError {
+    MissingProof,
+    StampMismatch,
+    Cancelled,
+    ReparseDetected,
+    IdentityChanged,
+    HandleDelete(std::io::Error),
+}
+
+pub(super) fn remove_permanent(
+    item: &LeftoverItem,
+    job: &Job,
+) -> std::result::Result<(), PermanentRemoveError> {
+    let proof = item
+        .decision
+        .proof
+        .as_ref()
+        .ok_or(PermanentRemoveError::MissingProof)?;
     let mut entries = Vec::new();
     let digest = inspect_tree(Path::new(&item.path), job, |path, is_dir, id, content_hash| {
         entries.push((path.to_path_buf(), is_dir, id, content_hash));
     });
     if digest != Some(proof.stamp) {
-        return Err(interrupted());
+        return Err(PermanentRemoveError::StampMismatch);
     }
     for (path, is_dir, id, content_hash) in entries.into_iter().rev() {
-        if !job.step()
-            || crate::windows_system::has_reparse_ancestor_or_file(&path)
-            || crate::windows_system::file_identity(&path) != Some(id)
-        {
-            return Err(interrupted());
+        if !job.step() {
+            return Err(PermanentRemoveError::Cancelled);
+        }
+        if crate::windows_system::has_reparse_ancestor_or_file(&path) {
+            return Err(PermanentRemoveError::ReparseDetected);
+        }
+        if crate::windows_system::file_identity(&path) != Some(id) {
+            return Err(PermanentRemoveError::IdentityChanged);
         }
         #[cfg(windows)]
         {
-            crate::windows_system::delete_verified_handle(&path, id.0, id.1, is_dir, content_hash)?;
+            crate::windows_system::delete_verified_handle(&path, id.0, id.1, is_dir, content_hash)
+                .map_err(PermanentRemoveError::HandleDelete)?;
         }
         #[cfg(not(windows))]
         {
             let _ = content_hash;
-            return Err(std::io::Error::new(
+            return Err(PermanentRemoveError::HandleDelete(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "Verified handle deletion is only supported on Windows",
-            ));
+            )));
         }
     }
     Ok(())
@@ -1140,6 +1160,286 @@ mod tests {
         assert!(items[0].selected_by_default);
         fs::write(&link, b"broken")?;
         assert!(!valid(&items[0], &scope(&id), &active(), &job));
+        Ok(())
+    }
+
+    fn make_short_path(path: &Path) -> Option<PathBuf> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let needed = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+        if needed == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; needed as usize];
+        let written = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), needed) };
+        if written == 0 || written >= needed {
+            return None;
+        }
+        buf.truncate(written as usize);
+        let short = String::from_utf16(&buf).ok()?;
+        Some(PathBuf::from(short))
+    }
+
+    fn build_plain_lnk_bytes(target_exe: &str) -> Vec<u8> {
+        let mut target = target_exe.as_bytes().to_vec();
+        target.push(0);
+        let off = 28 + target.len() as u32;
+        let mut bytes = vec![0; 76];
+        bytes[0] = 76;
+        bytes[20] = 2;
+        for n in [off + 1, 28, 1, 0, 28, 0, off] {
+            bytes.extend(n.to_le_bytes());
+        }
+        bytes.extend(target);
+        bytes.push(0);
+        bytes
+    }
+
+    #[tokio::test]
+    async fn short_and_long_paths_share_verified_lifecycle_and_protections() -> std::io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let long_parent = tmp.path().join("SweeperLongRunnerParent");
+        fs::create_dir(&long_parent)?;
+        let Some(short_parent) = make_short_path(&long_parent) else {
+            return Err(std::io::Error::other("GetShortPathNameW returned no short path for parent"));
+        };
+        let long_dir = long_parent.join("SweeperLongFixtureStudio");
+        let short_dir = short_parent.join("SweeperLongFixtureStudio");
+        fs::create_dir(&long_dir)?;
+        let exe = long_dir.join("worker.exe");
+        fs::write(&exe, "fixture")?;
+        let sibling = long_parent.join("keep_sibling.txt");
+        fs::write(&sibling, "keep")?;
+
+        let verified_info =
+            crate::windows_system::verify_same_verified_windows_target(&short_dir, &long_dir, true)?;
+        assert!(verified_info.is_dir);
+
+        // Scan and permanently delete the verified empty dir via its 8.3 short path.
+        let mut id = owner(&short_dir, "desktop");
+        id.program.name = "SweeperLongFixtureStudio".into();
+        id.program.id = random_id("shortstudio");
+        if let Some((vol, idx, _)) = crate::windows_system::file_identity(&long_dir) {
+            let fid = FileId { volume: vol, index: idx };
+            id.snapshot.before.push(Baseline {
+                target: Target::Fs { path: short_dir.clone(), id: fid },
+                binary: None,
+                digest: dir_baseline_digest(&short_dir, fid),
+            });
+        }
+        let req = LeftoverScanRequest {
+            program_id: id.program.id.clone(),
+            program_name: id.program.name.clone(),
+            install_location: short_dir.to_string_lossy().into_owned(),
+            kind: "desktop".into(),
+            level: LeftoverScanLevel::Safe,
+            ..Default::default()
+        };
+        identity::publish(id);
+        fs::remove_file(&exe)?;
+
+        let report = scan_leftovers(req.clone(), &[]).await;
+        let target = report
+            .items
+            .into_iter()
+            .find(|item| item.path.eq_ignore_ascii_case(&req.install_location))
+            .ok_or_else(|| std::io::Error::other("missing short-path registered folder"))?;
+        assert!(target.decision.selectable && !target.selected_by_default);
+
+        // Cross-representation exclusion: exclude LONG path while targeting SHORT path.
+        let excluded_long = vec![crate::windows_system::comparable_windows_path(&long_dir)];
+        let clean_excl = LeftoverCleanRequest {
+            program_id: req.program_id.clone(),
+            program_name: req.program_name.clone(),
+            kind: req.kind.clone(),
+            browser: String::new(),
+            items: vec![target.clone()],
+            delete_mode: LeftoverDeleteMode::Permanent,
+            schedule_locked_on_reboot: false,
+            registry_plan: None,
+        };
+        let excl_res =
+            clean_verified_with_excluded(clean_excl, Job::default(), Some(excluded_long)).await;
+        assert_eq!(excl_res.deleted_count, 0);
+        assert_eq!(excl_res.verification[0].status, LeftoverVerificationStatus::Kept);
+        assert!(excl_res.verification[0].detail.contains("Hariç"));
+        assert!(long_dir.exists() && sibling.exists());
+
+        // Cross-representation exclusion: exclude SHORT path while targeting LONG path.
+        let mut long_target = target.clone();
+        long_target.path = long_dir.to_string_lossy().into_owned();
+        let excluded_short = vec![crate::windows_system::comparable_windows_path(&short_dir)];
+        let excl_short_res = clean_verified_with_excluded(
+            LeftoverCleanRequest {
+                program_id: req.program_id.clone(),
+                program_name: req.program_name.clone(),
+                kind: req.kind.clone(),
+                browser: String::new(),
+                items: vec![long_target],
+                delete_mode: LeftoverDeleteMode::Permanent,
+                schedule_locked_on_reboot: false,
+                registry_plan: None,
+            },
+            Job::default(),
+            Some(excluded_short),
+        )
+        .await;
+        assert_eq!(excl_short_res.deleted_count, 0);
+        assert_eq!(
+            excl_short_res.verification[0].status,
+            LeftoverVerificationStatus::Kept
+        );
+        assert!(long_dir.exists() && sibling.exists());
+
+        // Unchanged empty folder targeted via short path deletes cleanly; sibling survives.
+        let clean_ok = LeftoverCleanRequest {
+            program_id: req.program_id.clone(),
+            program_name: req.program_name.clone(),
+            kind: req.kind.clone(),
+            browser: String::new(),
+            items: vec![target],
+            delete_mode: LeftoverDeleteMode::Permanent,
+            schedule_locked_on_reboot: false,
+            registry_plan: None,
+        };
+        let ok_res = clean_verified(clean_ok, Job::default()).await;
+        assert_eq!(ok_res.deleted_count, 1, "{:?}", ok_res.verification);
+        assert!(!long_dir.exists() && !short_dir.exists() && sibling.exists());
+
+        // Verified file via short path: post-scan modification & same-path replacement are preserved.
+        let missing_root = tmp.path().join("SweeperMissingUninstalled");
+        let missing_exe = missing_root.join("worker.exe");
+        let lnk_long = tmp.path().join("SweeperVerifyShortcutLong.lnk");
+        let lnk_bytes = build_plain_lnk_bytes(&missing_exe.to_string_lossy());
+        fs::write(&lnk_long, &lnk_bytes)?;
+        let Some(lnk_short) = make_short_path(&lnk_long) else {
+            return Err(std::io::Error::other("GetShortPathNameW returned no short path for .lnk"));
+        };
+        let mut fid_owner = owner(&missing_root, "desktop");
+        fid_owner.program.name = "SweeperShortcutOwner".into();
+        fid_owner.program.id = random_id("lnkowner");
+        let (lnk_info, lnk_digest) = crate::windows_system::read_verified_file_digest(&lnk_long)
+            .ok_or_else(|| std::io::Error::other("missing lnk digest"))?;
+        fid_owner.snapshot.before.push(Baseline {
+            target: Target::Fs {
+                path: lnk_short.clone(),
+                id: FileId {
+                    volume: lnk_info.volume,
+                    index: lnk_info.index,
+                },
+            },
+            binary: Some(missing_exe.clone()),
+            digest: lnk_digest,
+        });
+        let make_lnk_item = |p: &Path| LeftoverItem {
+            decision: Decision::from_source(Source::Hint),
+            id: random_id("lnk"),
+            category: LeftoverCategory::Shortcut,
+            path: p.to_string_lossy().into_owned(),
+            kind: "lnk_file".into(),
+            size_bytes: lnk_bytes.len() as u64,
+            confidence: LeftoverConfidence::Certain,
+            score: 99,
+            selected_by_default: false,
+            reason: "fixture".into(),
+            match_detail: String::new(),
+            risk_flags: Vec::new(),
+            registry: None,
+        };
+        let job = Job::default();
+        let mut items = [make_lnk_item(&lnk_short)];
+        apply(&mut items, Some(&fid_owner), &job);
+        assert!(items[0].decision.selectable);
+
+        // Post-scan tamper -> preserved.
+        let mut tampered = lnk_bytes.clone();
+        if let Some(last) = tampered.last_mut() {
+            *last ^= 0xFF;
+        }
+        fs::write(&lnk_long, &tampered)?;
+        let tamper_res = clean_verified(
+            LeftoverCleanRequest {
+                program_id: fid_owner.program.id.clone(),
+                program_name: fid_owner.program.name.clone(),
+                kind: "desktop".into(),
+                browser: String::new(),
+                items: items.to_vec(),
+                delete_mode: LeftoverDeleteMode::Permanent,
+                schedule_locked_on_reboot: false,
+                registry_plan: None,
+            },
+            Job::default(),
+        )
+        .await;
+        assert_eq!(tamper_res.deleted_count, 0);
+        assert!(lnk_long.exists());
+
+        // Same-path replacement (different NTFS object with identical bytes) -> preserved.
+        fs::rename(&lnk_long, tmp.path().join("replaced_backup.lnk"))?;
+        fs::write(&lnk_long, &lnk_bytes)?;
+        let replace_res = clean_verified(
+            LeftoverCleanRequest {
+                program_id: fid_owner.program.id.clone(),
+                program_name: fid_owner.program.name.clone(),
+                kind: "desktop".into(),
+                browser: String::new(),
+                items: items.to_vec(),
+                delete_mode: LeftoverDeleteMode::Permanent,
+                schedule_locked_on_reboot: false,
+                registry_plan: None,
+            },
+            Job::default(),
+        )
+        .await;
+        assert_eq!(replace_res.deleted_count, 0);
+        assert!(lnk_long.exists());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn junction_reparse_target_is_refused_without_touching_real_dir() -> std::io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let real_dir = tmp.path().join("RealProtectedDir");
+        fs::create_dir(&real_dir)?;
+        let keep_file = real_dir.join("keep.txt");
+        fs::write(&keep_file, "important")?;
+        let junction = tmp.path().join("JunctionAlias");
+
+        let status = std::process::Command::new(crate::windows_system::resolve_system32_binary("cmd.exe"))
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &real_dir.to_string_lossy(),
+            ])
+            .status()?;
+        assert!(status.success(), "mklink /J failed");
+
+        assert!(crate::windows_system::resolve_long_path_no_follow(&junction).is_err());
+        assert!(
+            crate::windows_system::verify_same_verified_windows_target(&junction, &real_dir, true)
+                .is_err()
+        );
+        if let Some((vol, idx, _)) = crate::windows_system::file_identity(&real_dir) {
+            assert!(
+                crate::windows_system::delete_verified_handle(&junction, vol, idx, true, None)
+                    .is_err()
+            );
+        }
+
+        let mut id = owner(&junction, "desktop");
+        id.program.name = "JunctionAlias".into();
+        let mut items = [sample(&junction)];
+        apply(&mut items, Some(&id), &Job::default());
+        assert!(!items[0].decision.selectable);
+
+        assert!(real_dir.exists() && keep_file.exists());
+        let _ = fs::remove_dir(&junction);
         Ok(())
     }
 }

@@ -544,3 +544,429 @@ fn path_segment_removal_is_exact_atomic_and_preserves_format() {
     let dup_d = digest_of("REG_SZ", &dup);
     assert!(remove_single_path_segment_raw(&dup, "REG_SZ", r"C:\Apps\Acme", dup_d).is_none());
 }
+
+fn make_test_item(id: &str, category: LeftoverCategory, kind: &str, path: &str, size_bytes: u64) -> LeftoverItem {
+    let mut decision = Decision::default();
+    decision.selectable = true;
+    LeftoverItem {
+        decision,
+        id: id.into(),
+        category,
+        kind: kind.into(),
+        path: path.into(),
+        size_bytes,
+        confidence: LeftoverConfidence::Certain,
+        score: 95,
+        selected_by_default: true,
+        reason: "test".into(),
+        match_detail: String::new(),
+        risk_flags: Vec::new(),
+        registry: None,
+    }
+}
+
+fn make_reg_result(
+    item_id: &str,
+    status: registry::RegistryItemStatus,
+    verified: bool,
+    reason_code: &str,
+) -> registry::RegistryItemResult {
+    registry::RegistryItemResult {
+        item_id: item_id.into(),
+        operation: registry::RegistryOperation::DeleteValue,
+        stage: registry::RegistryProgressStage::Verify,
+        status,
+        win32_code: None,
+        reason_code: reason_code.into(),
+        backup_id: None,
+        verified,
+        affected_keys: 0,
+        affected_values: 1,
+    }
+}
+
+#[test]
+fn file_capabilities_contract_is_pure_and_camelcase() {
+    let caps = leftover_file_capabilities();
+    assert_eq!(
+        caps.recycle_bin_unavailable_reason.as_deref(),
+        Some(RECYCLE_BIN_UNAVAILABLE_REASON)
+    );
+    #[cfg(windows)]
+    {
+        assert_eq!(caps.supported_modes, vec![LeftoverDeleteMode::Permanent]);
+        assert!(caps.supports(LeftoverDeleteMode::Permanent));
+        assert!(!caps.supports(LeftoverDeleteMode::RecycleBin));
+    }
+    #[cfg(not(windows))]
+    {
+        assert!(caps.supported_modes.is_empty());
+        assert!(!caps.supports(LeftoverDeleteMode::Permanent));
+        assert!(!caps.supports(LeftoverDeleteMode::RecycleBin));
+    }
+    let val = serde_json::to_value(&caps).expect("serialize caps");
+    assert!(val.get("supportedModes").is_some());
+    assert_eq!(
+        val.get("recycleBinUnavailableReason").and_then(|v| v.as_str()),
+        Some("object_lock_unavailable")
+    );
+}
+
+#[test]
+fn verification_item_serde_handles_legacy_and_already_missing() {
+    let legacy: LeftoverVerificationItem = serde_json::from_str(
+        r#"{"path":"C:\\Temp\\a.tmp","status":"removed","detail":"ok"}"#,
+    )
+    .expect("legacy deserialize");
+    assert_eq!(legacy.item_id, "");
+    assert_eq!(legacy.status, LeftoverVerificationStatus::Removed);
+
+    let item = LeftoverVerificationItem {
+        item_id: "id-1".into(),
+        path: r"HKCU:\SOFTWARE\Test".into(),
+        status: LeftoverVerificationStatus::AlreadyMissing,
+        detail: "Zaten yok".into(),
+    };
+    let val = serde_json::to_value(&item).expect("serialize verification item");
+    assert_eq!(val.get("itemId").and_then(|v| v.as_str()), Some("id-1"));
+    assert_eq!(
+        val.get("status").and_then(|v| v.as_str()),
+        Some("already_missing")
+    );
+}
+
+#[tokio::test]
+async fn clean_leftovers_rejects_unsupported_file_mode_before_writes_or_backups() {
+    let file_item = make_test_item(
+        "f-1",
+        LeftoverCategory::FileSystem,
+        "file",
+        r"C:\Temp\sample.tmp",
+        42,
+    );
+    let shortcut_item = make_test_item(
+        "s-1",
+        LeftoverCategory::Shortcut,
+        "lnk_file",
+        r"C:\Temp\sample.lnk",
+        10,
+    );
+    let reg_item = make_test_item(
+        "r-1",
+        LeftoverCategory::Registry,
+        "registry_value",
+        r"HKCU:\SOFTWARE\SweeperWinTest::Val",
+        0,
+    );
+
+    for batch in [
+        vec![file_item.clone()],
+        vec![shortcut_item],
+        vec![file_item, reg_item],
+    ] {
+        let expected_ids: Vec<String> = batch.iter().map(|i| i.id.clone()).collect();
+        let report = clean_leftovers(LeftoverCleanRequest {
+            program_name: "UnsupportedModeTest".into(),
+            program_id: "unsupported-mode-test".into(),
+            kind: "desktop".into(),
+            browser: String::new(),
+            items: batch,
+            delete_mode: LeftoverDeleteMode::RecycleBin,
+            schedule_locked_on_reboot: false,
+            registry_plan: None,
+        })
+        .await;
+
+        assert_eq!(report.deleted_count, 0);
+        assert_eq!(report.bytes_freed, 0);
+        assert!(report.registry_backup_file.is_none());
+        assert!(report.registry_results.is_empty());
+        assert_eq!(report.verification.len(), expected_ids.len());
+        assert_eq!(report.failed_items.len(), expected_ids.len());
+        assert!(!report.is_completely_verified(&expected_ids));
+        for (v, id) in report.verification.iter().zip(expected_ids.iter()) {
+            assert_eq!(&v.item_id, id);
+            assert_eq!(v.status, LeftoverVerificationStatus::Kept);
+            assert!(!v.detail.contains("kalıcı silme kullanın"));
+        }
+    }
+}
+
+#[test]
+fn reconcile_registry_results_matches_by_item_id_and_rejects_unproven() {
+    let a = make_test_item(
+        "id-A",
+        LeftoverCategory::Registry,
+        "registry_value",
+        r"HKCU:\SOFTWARE\Same::Path",
+        0,
+    );
+    let b = make_test_item(
+        "id-B",
+        LeftoverCategory::Registry,
+        "registry_value",
+        r"HKCU:\SOFTWARE\Same::Path",
+        0,
+    );
+    let reg_items = [&a, &b];
+
+    // Reversed B/A order: B is already_missing (verified), A is removed (verified) -> removed count = 1.
+    let (removed, ver, failed, _) = reconcile_registry_execution_results(
+        &reg_items,
+        vec![
+            make_reg_result("id-B", registry::RegistryItemStatus::AlreadyMissing, true, "already_missing"),
+            make_reg_result("id-A", registry::RegistryItemStatus::Removed, true, "removed"),
+        ],
+    );
+    assert_eq!(removed, 1);
+    assert!(failed.is_empty());
+    assert_eq!(ver.len(), 2);
+    assert_eq!(ver[0].item_id, "id-A");
+    assert_eq!(ver[0].status, LeftoverVerificationStatus::Removed);
+    assert_eq!(ver[1].item_id, "id-B");
+    assert_eq!(ver[1].status, LeftoverVerificationStatus::AlreadyMissing);
+
+    // Duplicate A/A and missing B -> both unresolved with Kept ("Sonuç doğrulanamadı").
+    let (removed, ver, failed, _) = reconcile_registry_execution_results(
+        &reg_items,
+        vec![
+            make_reg_result("id-A", registry::RegistryItemStatus::Removed, true, "removed"),
+            make_reg_result("id-A", registry::RegistryItemStatus::Removed, true, "removed"),
+        ],
+    );
+    assert_eq!(removed, 0);
+    assert_eq!(failed.len(), 2);
+    assert!(ver.iter().all(|v| v.status == LeftoverVerificationStatus::Kept && v.detail == "Sonuç doğrulanamadı"));
+
+    // Foreign ID X + unverified Removed -> foreign flagged in failed_items, unproven kept.
+    let (removed, ver, failed, _) = reconcile_registry_execution_results(
+        &reg_items,
+        vec![
+            make_reg_result("id-A", registry::RegistryItemStatus::Removed, false, "unverified"),
+            make_reg_result("id-B", registry::RegistryItemStatus::AlreadyMissing, false, "unverified"),
+            make_reg_result("id-X", registry::RegistryItemStatus::Removed, true, "foreign"),
+        ],
+    );
+    assert_eq!(removed, 0);
+    assert_eq!(failed.len(), 3);
+    assert!(ver.iter().all(|v| v.status == LeftoverVerificationStatus::Kept && v.detail == "Sonuç doğrulanamadı"));
+
+    // AccessDenied & Cancelled produce Kept with explicit details and failed_items.
+    let (removed, ver, failed, _) = reconcile_registry_execution_results(
+        &reg_items,
+        vec![
+            make_reg_result("id-A", registry::RegistryItemStatus::AccessDenied, false, "access_denied"),
+            make_reg_result("id-B", registry::RegistryItemStatus::Cancelled, false, "cancelled"),
+        ],
+    );
+    assert_eq!(removed, 0);
+    assert_eq!(failed.len(), 2);
+    assert_eq!(ver[0].status, LeftoverVerificationStatus::Kept);
+    assert_eq!(ver[0].detail, "Erişim reddedildi");
+    assert_eq!(ver[1].status, LeftoverVerificationStatus::Kept);
+    assert_eq!(ver[1].detail, "İptal edildi");
+}
+
+#[test]
+fn clean_report_is_completely_verified_enforces_exact_id_set() {
+    let base_report = |verification: Vec<LeftoverVerificationItem>| LeftoverCleanReport {
+        deleted_count: 1,
+        bytes_freed: 0,
+        scheduled_for_reboot: Vec::new(),
+        failed_items: Vec::new(),
+        registry_backup_file: None,
+        registry_backup_aborted: false,
+        registry_results: Vec::new(),
+        registry_backup_id: None,
+        cancelled: false,
+        verification,
+    };
+    let expected = vec!["id-A".to_string(), "id-B".to_string()];
+
+    // Empty expected -> false
+    assert!(!base_report(Vec::new()).is_completely_verified(&[]));
+
+    // 1 Removed + 1 AlreadyMissing in reversed order -> true
+    let ok = base_report(vec![
+        LeftoverVerificationItem {
+            item_id: "id-B".into(),
+            path: "p".into(),
+            status: LeftoverVerificationStatus::AlreadyMissing,
+            detail: "Zaten yok".into(),
+        },
+        LeftoverVerificationItem {
+            item_id: "id-A".into(),
+            path: "p".into(),
+            status: LeftoverVerificationStatus::Removed,
+            detail: "Doğrulandı".into(),
+        },
+    ]);
+    assert!(ok.is_completely_verified(&expected));
+
+    // Duplicate A/A -> false
+    let dup = base_report(vec![
+        LeftoverVerificationItem {
+            item_id: "id-A".into(),
+            path: "p".into(),
+            status: LeftoverVerificationStatus::Removed,
+            detail: "".into(),
+        },
+        LeftoverVerificationItem {
+            item_id: "id-A".into(),
+            path: "p".into(),
+            status: LeftoverVerificationStatus::Removed,
+            detail: "".into(),
+        },
+    ]);
+    assert!(!dup.is_completely_verified(&expected));
+
+    // Case mismatch, empty id, foreign id, missing id, Kept/StillPresent/AfterRestart -> false
+    let case_mismatch = base_report(vec![
+        LeftoverVerificationItem {
+            item_id: "id-a".into(),
+            path: "p".into(),
+            status: LeftoverVerificationStatus::Removed,
+            detail: "".into(),
+        },
+        LeftoverVerificationItem {
+            item_id: "id-B".into(),
+            path: "p".into(),
+            status: LeftoverVerificationStatus::Removed,
+            detail: "".into(),
+        },
+    ]);
+    assert!(!case_mismatch.is_completely_verified(&expected));
+
+    let mut empty_id = ok.clone();
+    empty_id.verification[0].item_id = String::new();
+    assert!(!empty_id.is_completely_verified(&expected));
+
+    let mut foreign = ok.clone();
+    foreign.verification[0].item_id = "id-X".into();
+    assert!(!foreign.is_completely_verified(&expected));
+
+    let mut missing = ok.clone();
+    missing.verification.pop();
+    assert!(!missing.is_completely_verified(&expected));
+
+    for bad_status in [
+        LeftoverVerificationStatus::Kept,
+        LeftoverVerificationStatus::StillPresent,
+        LeftoverVerificationStatus::AfterRestart,
+    ] {
+        let mut r = ok.clone();
+        r.verification[0].status = bad_status;
+        assert!(!r.is_completely_verified(&expected));
+    }
+
+    let mut with_failed = ok.clone();
+    with_failed.failed_items.push("x".into());
+    assert!(!with_failed.is_completely_verified(&expected));
+
+    let mut with_reboot = ok.clone();
+    with_reboot.scheduled_for_reboot.push("x".into());
+    assert!(!with_reboot.is_completely_verified(&expected));
+
+    let mut with_cancel = ok.clone();
+    with_cancel.cancelled = true;
+    assert!(!with_cancel.is_completely_verified(&expected));
+
+    let mut with_backup_abort = ok;
+    with_backup_abort.registry_backup_aborted = true;
+    assert!(!with_backup_abort.is_completely_verified(&expected));
+}
+
+#[tokio::test]
+async fn excluded_reason_is_preserved_for_unsupported_and_permanent_modes() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let excluded_file = tmp.path().join("keep.txt");
+    let normal_file = tmp.path().join("other.txt");
+    std::fs::write(&excluded_file, b"keep").expect("write excluded");
+    std::fs::write(&normal_file, b"other").expect("write normal");
+
+    let excluded_list = vec![excluded_file
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()];
+    let f_ex = make_test_item(
+        "f-ex",
+        LeftoverCategory::FileSystem,
+        "file",
+        &excluded_file.to_string_lossy(),
+        4,
+    );
+    let f_norm = make_test_item(
+        "f-norm",
+        LeftoverCategory::FileSystem,
+        "file",
+        &normal_file.to_string_lossy(),
+        5,
+    );
+    let r_item = make_test_item(
+        "r-1",
+        LeftoverCategory::Registry,
+        "registry_value",
+        r"HKCU:\SOFTWARE\SweeperWinTest::ExcludedCheck",
+        0,
+    );
+
+    // Unsupported RecycleBin mixed batch: whole batch rejected upfront, excluded reason preserved.
+    let report = clean_verified_with_excluded(
+        LeftoverCleanRequest {
+            program_name: "ExcludedCheck".into(),
+            program_id: "excluded-check".into(),
+            kind: "desktop".into(),
+            browser: String::new(),
+            items: vec![f_ex.clone(), f_norm, r_item],
+            delete_mode: LeftoverDeleteMode::RecycleBin,
+            schedule_locked_on_reboot: false,
+            registry_plan: None,
+        },
+        Job::default(),
+        Some(excluded_list.clone()),
+    )
+    .await;
+    assert_eq!(report.deleted_count, 0);
+    assert_eq!(report.bytes_freed, 0);
+    assert!(report.registry_backup_file.is_none());
+    assert!(report.registry_results.is_empty());
+    assert_eq!(report.verification.len(), 3);
+    assert_eq!(report.verification[0].item_id, "f-ex");
+    assert_eq!(report.verification[0].status, LeftoverVerificationStatus::Kept);
+    assert!(report.verification[0].detail.contains("Hariç"));
+    assert_eq!(report.verification[1].item_id, "f-norm");
+    assert_eq!(report.verification[1].status, LeftoverVerificationStatus::Kept);
+    assert!(report.verification[1].detail.contains("desteklenmiyor"));
+    assert_eq!(report.verification[2].item_id, "r-1");
+    assert_eq!(report.verification[2].status, LeftoverVerificationStatus::Kept);
+    assert!(excluded_file.exists());
+    assert!(normal_file.exists());
+
+    // Supported Permanent mode on Windows also protects the excluded file.
+    #[cfg(windows)]
+    {
+        let perm_report = clean_verified_with_excluded(
+            LeftoverCleanRequest {
+                program_name: "ExcludedCheckPerm".into(),
+                program_id: "excluded-check-perm".into(),
+                kind: "desktop".into(),
+                browser: String::new(),
+                items: vec![f_ex],
+                delete_mode: LeftoverDeleteMode::Permanent,
+                schedule_locked_on_reboot: false,
+                registry_plan: None,
+            },
+            Job::default(),
+            Some(excluded_list),
+        )
+        .await;
+        assert_eq!(perm_report.deleted_count, 0);
+        assert_eq!(perm_report.bytes_freed, 0);
+        assert_eq!(perm_report.verification.len(), 1);
+        assert_eq!(perm_report.verification[0].item_id, "f-ex");
+        assert_eq!(perm_report.verification[0].status, LeftoverVerificationStatus::Kept);
+        assert!(perm_report.verification[0].detail.contains("Hariç"));
+        assert!(excluded_file.exists());
+    }
+}

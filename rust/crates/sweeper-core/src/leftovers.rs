@@ -419,6 +419,44 @@ pub enum LeftoverDeleteMode {
     Permanent,
 }
 
+pub const RECYCLE_BIN_UNAVAILABLE_REASON: &str = "object_lock_unavailable";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftoverFileCapabilities {
+    pub supported_modes: Vec<LeftoverDeleteMode>,
+    #[serde(default)]
+    pub recycle_bin_unavailable_reason: Option<String>,
+}
+
+impl LeftoverFileCapabilities {
+    pub fn supports(&self, mode: LeftoverDeleteMode) -> bool {
+        self.supported_modes.contains(&mode)
+    }
+}
+
+pub fn leftover_file_capabilities() -> LeftoverFileCapabilities {
+    #[cfg(windows)]
+    let supported_modes = vec![LeftoverDeleteMode::Permanent];
+    #[cfg(not(windows))]
+    let supported_modes = Vec::new();
+    LeftoverFileCapabilities {
+        supported_modes,
+        recycle_bin_unavailable_reason: Some(RECYCLE_BIN_UNAVAILABLE_REASON.to_string()),
+    }
+}
+
+pub fn is_file_leftover_category(category: LeftoverCategory) -> bool {
+    matches!(
+        category,
+        LeftoverCategory::FileSystem | LeftoverCategory::Shortcut
+    )
+}
+
+pub fn is_file_delete_mode_supported(mode: LeftoverDeleteMode) -> bool {
+    leftover_file_capabilities().supports(mode)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeftoverItem {
@@ -445,6 +483,7 @@ pub struct LeftoverItem {
 #[serde(rename_all = "snake_case")]
 pub enum LeftoverVerificationStatus {
     Removed,
+    AlreadyMissing,
     StillPresent,
     AfterRestart,
     Kept,
@@ -453,6 +492,8 @@ pub enum LeftoverVerificationStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeftoverVerificationItem {
+    #[serde(default)]
+    pub item_id: String,
     pub path: String,
     pub status: LeftoverVerificationStatus,
     pub detail: String,
@@ -550,6 +591,210 @@ pub struct LeftoverCleanReport {
     pub cancelled: bool,
     #[serde(default)]
     pub verification: Vec<LeftoverVerificationItem>,
+}
+
+impl LeftoverCleanReport {
+    /// Returns true only when every expected item ID is uniquely verified as
+    /// `Removed` or `AlreadyMissing`, with no failures, reboot deferrals,
+    /// cancellation, or aborted backups.
+    pub fn is_completely_verified(&self, expected_item_ids: &[String]) -> bool {
+        if expected_item_ids.is_empty()
+            || self.cancelled
+            || self.registry_backup_aborted
+            || !self.failed_items.is_empty()
+            || !self.scheduled_for_reboot.is_empty()
+        {
+            return false;
+        }
+        let mut expected = HashSet::with_capacity(expected_item_ids.len());
+        for id in expected_item_ids {
+            if id.is_empty() || !expected.insert(id.as_str()) {
+                return false;
+            }
+        }
+        if self.verification.len() != expected.len() {
+            return false;
+        }
+        let mut seen = HashSet::with_capacity(expected.len());
+        for item in &self.verification {
+            if item.item_id.is_empty()
+                || !expected.contains(item.item_id.as_str())
+                || !seen.insert(item.item_id.as_str())
+            {
+                return false;
+            }
+            if !matches!(
+                item.status,
+                LeftoverVerificationStatus::Removed | LeftoverVerificationStatus::AlreadyMissing
+            ) {
+                return false;
+            }
+        }
+        seen.len() == expected.len()
+    }
+}
+
+fn rejected_clean_report_with<F>(
+    items: &[LeftoverItem],
+    cancelled: bool,
+    mut detail_for: F,
+) -> LeftoverCleanReport
+where
+    F: FnMut(&LeftoverItem) -> &'static str,
+{
+    let mut verification = Vec::with_capacity(items.len());
+    let mut failed_items = Vec::with_capacity(items.len());
+    for item in items {
+        failed_items.push(item.path.clone());
+        verification.push(LeftoverVerificationItem {
+            item_id: item.id.clone(),
+            path: item.path.clone(),
+            status: LeftoverVerificationStatus::Kept,
+            detail: detail_for(item).into(),
+        });
+    }
+    LeftoverCleanReport {
+        deleted_count: 0,
+        bytes_freed: 0,
+        scheduled_for_reboot: Vec::new(),
+        failed_items,
+        registry_backup_file: None,
+        registry_backup_aborted: false,
+        registry_results: Vec::new(),
+        registry_backup_id: None,
+        cancelled,
+        verification,
+    }
+}
+
+fn rejected_clean_report(
+    items: &[LeftoverItem],
+    detail: &'static str,
+    cancelled: bool,
+) -> LeftoverCleanReport {
+    rejected_clean_report_with(items, cancelled, |_| detail)
+}
+
+pub(crate) fn reconcile_registry_execution_results(
+    reg_items: &[&LeftoverItem],
+    exec_results: Vec<registry::RegistryItemResult>,
+) -> (
+    usize,
+    Vec<LeftoverVerificationItem>,
+    Vec<String>,
+    Vec<registry::RegistryItemResult>,
+) {
+    let mut expected_by_id: std::collections::HashMap<&str, &LeftoverItem> =
+        std::collections::HashMap::with_capacity(reg_items.len());
+    for it in reg_items {
+        expected_by_id.insert(it.id.as_str(), *it);
+    }
+
+    let mut counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(exec_results.len());
+    let mut failed_items = Vec::new();
+    for res in &exec_results {
+        if !expected_by_id.contains_key(res.item_id.as_str()) {
+            failed_items.push(format!("Beklenmeyen kayıt sonucu: {}", res.item_id));
+        } else {
+            let entry = counts.entry(res.item_id.as_str()).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+    }
+
+    let mut unique_results: std::collections::HashMap<String, &registry::RegistryItemResult> =
+        std::collections::HashMap::with_capacity(exec_results.len());
+    for res in &exec_results {
+        if counts.get(res.item_id.as_str()).copied() == Some(1) {
+            unique_results.insert(res.item_id.clone(), res);
+        }
+    }
+
+    let mut verified_removed = 0usize;
+    let mut verification = Vec::with_capacity(reg_items.len());
+    for it in reg_items {
+        let Some(res) = unique_results.get(it.id.as_str()) else {
+            failed_items.push(it.path.clone());
+            verification.push(LeftoverVerificationItem {
+                item_id: it.id.clone(),
+                path: it.path.clone(),
+                status: LeftoverVerificationStatus::Kept,
+                detail: "Sonuç doğrulanamadı".into(),
+            });
+            continue;
+        };
+
+        let (status, detail) = match (res.status, res.verified) {
+            (registry::RegistryItemStatus::Removed, true) => {
+                verified_removed = verified_removed.saturating_add(1);
+                (LeftoverVerificationStatus::Removed, "Doğrulandı".to_string())
+            }
+            (registry::RegistryItemStatus::AlreadyMissing, true) => {
+                (LeftoverVerificationStatus::AlreadyMissing, "Zaten yok".to_string())
+            }
+            (
+                registry::RegistryItemStatus::Removed
+                | registry::RegistryItemStatus::AlreadyMissing,
+                false,
+            ) => {
+                failed_items.push(it.path.clone());
+                (
+                    LeftoverVerificationStatus::Kept,
+                    "Sonuç doğrulanamadı".to_string(),
+                )
+            }
+            (registry::RegistryItemStatus::AccessDenied, _) => {
+                failed_items.push(it.path.clone());
+                (
+                    LeftoverVerificationStatus::Kept,
+                    "Erişim reddedildi".to_string(),
+                )
+            }
+            (registry::RegistryItemStatus::BackupFailed, _) => {
+                failed_items.push(it.path.clone());
+                (
+                    LeftoverVerificationStatus::Kept,
+                    "Yedekleme başarısız olduğu için iptal edildi".to_string(),
+                )
+            }
+            (registry::RegistryItemStatus::StillPresent, _) => {
+                failed_items.push(it.path.clone());
+                (
+                    LeftoverVerificationStatus::StillPresent,
+                    res.reason_code.clone(),
+                )
+            }
+            (registry::RegistryItemStatus::Cancelled, _) => {
+                failed_items.push(it.path.clone());
+                (LeftoverVerificationStatus::Kept, "İptal edildi".to_string())
+            }
+            (registry::RegistryItemStatus::VerificationFailed, _) => {
+                failed_items.push(it.path.clone());
+                (
+                    LeftoverVerificationStatus::Kept,
+                    "Sonuç doğrulanamadı".to_string(),
+                )
+            }
+            _ => {
+                failed_items.push(it.path.clone());
+                let msg = if res.reason_code.trim().is_empty() {
+                    "Sonuç doğrulanamadı".to_string()
+                } else {
+                    res.reason_code.clone()
+                };
+                (LeftoverVerificationStatus::Kept, msg)
+            }
+        };
+
+        verification.push(LeftoverVerificationItem {
+            item_id: it.id.clone(),
+            path: it.path.clone(),
+            status,
+            detail,
+        });
+    }
+
+    (verified_removed, verification, failed_items, exec_results)
 }
 
 const BUILTIN_PROTECTED_PUBLISHERS: &[&str] = &[
@@ -3202,7 +3447,7 @@ pub async fn scan_with_job(
     let is_extension = req.kind.eq_ignore_ascii_case("extension");
     let is_uwp = req.kind.eq_ignore_ascii_case("uwp");
     let req_clone = req.clone();
-    let tokens_clone = tokens;
+    let tokens_clone = tokens.clone();
     let prot_clone = protected_set.clone();
 
     job.phase("Kalıntılar taranıyor");
@@ -3910,12 +4155,7 @@ pub async fn scan_with_job(
                     )
                     .is_some(),
                     has_active_conflict: owner.is_none(),
-                    tokens: extract_program_tokens(
-                        &req.program_name,
-                        &req.publisher,
-                        &req.install_location,
-                        &req.uninstall_string,
-                    ),
+                    tokens: tokens.clone(),
                     spill_threshold_entries: 50_000,
                 };
                 let tracker = job.registry_tracker();
@@ -4000,6 +4240,13 @@ pub async fn scan_with_job(
                                 Some(vn) => format!("{key_label}::{vn}"),
                                 None => key_label.clone(),
                             };
+                            if is_protected_launcher_registry_path(
+                                &display,
+                                &req.program_name,
+                                &req.program_id,
+                            ) {
+                                continue;
+                            }
                             let kind = if value.is_some() {
                                 "registry_value".to_string()
                             } else {
@@ -4132,7 +4379,9 @@ pub async fn clean_with_job(req: LeftoverCleanRequest, job: Job) -> LeftoverClea
     let _op_guard = crate::CriticalOpGuard::enter();
     let start = Instant::now();
     let program_name = req.program_name.clone();
+    let expected_ids: Vec<String> = req.items.iter().map(|i| i.id.clone()).collect();
     let report = clean_verified(req, job).await;
+    let success = report.is_completely_verified(&expected_ids);
     let _ = append_uninstall_history(UninstallHistoryEntry {
         id: random_id("lo_hist"),
         program_name: format!("Kalıntılar: {}", program_name),
@@ -4143,7 +4392,7 @@ pub async fn clean_with_job(req: LeftoverCleanRequest, job: Job) -> LeftoverClea
         leftovers_removed: report.deleted_count,
         timestamp: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         duration_ms: start.elapsed().as_millis() as u64,
-        success: report.failed_items.is_empty(),
+        success,
     })
     .await;
 
@@ -4151,6 +4400,37 @@ pub async fn clean_with_job(req: LeftoverCleanRequest, job: Job) -> LeftoverClea
 }
 
 async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanReport {
+    clean_verified_with_excluded(req, job, None).await
+}
+
+async fn clean_verified_with_excluded(
+    req: LeftoverCleanRequest,
+    job: Job,
+    excluded_override: Option<Vec<String>>,
+) -> LeftoverCleanReport {
+    let excluded = match excluded_override {
+        Some(list) => list,
+        None => {
+            let settings = crate::settings::load_settings().await;
+            deep::excluded_paths(&settings)
+        }
+    };
+    if req.items.iter().any(|i| is_file_leftover_category(i.category))
+        && !is_file_delete_mode_supported(req.delete_mode)
+    {
+        return rejected_clean_report_with(&req.items, job.cancelled(), |item| {
+            let is_excluded = is_file_leftover_category(item.category)
+                && is_path_conflicting_with_installed(
+                    &normalize_lexical(Path::new(item.path.trim())),
+                    &excluded,
+                );
+            if is_excluded {
+                "Hariç tutulan hedef korundu"
+            } else {
+                "Geri Dönüşüm Kutusu'na taşıma desteklenmiyor"
+            }
+        });
+    }
     let target_lock_key = format!(
         "{}|{}|{}",
         req.kind.to_ascii_lowercase(),
@@ -4158,28 +4438,11 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
         req.program_name.to_ascii_lowercase()
     );
     let Some(_clean_guard) = jobs::TargetCleanGuard::try_acquire(&target_lock_key) else {
-        let mut verification = Vec::with_capacity(req.items.len());
-        let mut failed_items = Vec::with_capacity(req.items.len());
-        for item in &req.items {
-            failed_items.push(item.path.clone());
-            verification.push(LeftoverVerificationItem {
-                path: item.path.clone(),
-                status: LeftoverVerificationStatus::Kept,
-                detail: "Aynı hedef için başka bir temizlik sürüyor".into(),
-            });
-        }
-        return LeftoverCleanReport {
-            deleted_count: 0,
-            bytes_freed: 0,
-            scheduled_for_reboot: Vec::new(),
-            failed_items,
-            registry_backup_file: None,
-            registry_backup_aborted: false,
-            registry_results: Vec::new(),
-            registry_backup_id: None,
-            cancelled: job.cancelled(),
-            verification,
-        };
+        return rejected_clean_report(
+            &req.items,
+            "Aynı hedef için başka bir temizlik sürüyor",
+            job.cancelled(),
+        );
     };
     let is_extension_clean = req.kind.trim().eq_ignore_ascii_case("extension");
     let allow_ext_id = if is_extension_clean {
@@ -4242,8 +4505,6 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
     let mut registry_backup_id: Option<String> = None;
     let mut plan_cancelled = false;
     let mut verification = Vec::with_capacity(req.items.len());
-    let settings = crate::settings::load_settings().await;
-    let excluded = deep::excluded_paths(&settings);
     let mut active = Vec::new();
     if !job.cancelled() && req.items.iter().any(|i| i.decision.selectable) {
         active = crate::programs::desktop_inventory(true)
@@ -4276,10 +4537,6 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
     if !reg_items.is_empty() {
         if let Some(mut plan) = req.registry_plan.clone() {
             let selected_ids: Vec<String> = reg_items.iter().map(|i| i.id.clone()).collect();
-            let path_by_id: std::collections::HashMap<String, String> = reg_items
-                .iter()
-                .map(|i| (i.id.clone(), i.path.clone()))
-                .collect();
             // Acquire single-writer lock FIRST, then re-read fresh active inventory INSIDE the lock.
             let _writer_guard = registry::REGISTRY_WRITE_LOCK.lock().await;
             let fresh_inventory = crate::programs::desktop_inventory(true).await;
@@ -4342,51 +4599,18 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                     registry_backup_id = exec.backup_id;
                     registry_backup_aborted |= exec.backup_aborted;
                     plan_cancelled |= exec.cancelled;
-                    deleted_count = deleted_count.saturating_add(exec.verified_removed_count);
-                    for res in exec.results {
-                        let p = path_by_id
-                            .get(&res.item_id)
-                            .cloned()
-                            .unwrap_or_else(|| res.item_id.clone());
-                        let (status, detail) = match res.status {
-                            registry::RegistryItemStatus::Removed => {
-                                (LeftoverVerificationStatus::Removed, "Doğrulandı".to_string())
-                            }
-                            registry::RegistryItemStatus::AlreadyMissing => {
-                                (LeftoverVerificationStatus::Removed, "Zaten yok".to_string())
-                            }
-                            registry::RegistryItemStatus::AccessDenied => {
-                                failed_items.push(p.clone());
-                                (LeftoverVerificationStatus::Kept, "Erişim reddedildi".to_string())
-                            }
-                            registry::RegistryItemStatus::BackupFailed => {
-                                failed_items.push(p.clone());
-                                (
-                                    LeftoverVerificationStatus::Kept,
-                                    "Yedekleme başarısız olduğu için iptal edildi".to_string(),
-                                )
-                            }
-                            registry::RegistryItemStatus::StillPresent => {
-                                failed_items.push(p.clone());
-                                (LeftoverVerificationStatus::StillPresent, res.reason_code.clone())
-                            }
-                            _ => {
-                                failed_items.push(p.clone());
-                                (LeftoverVerificationStatus::Kept, res.reason_code.clone())
-                            }
-                        };
-                        verification.push(LeftoverVerificationItem {
-                            path: p,
-                            status,
-                            detail,
-                        });
-                        registry_results.push(res);
-                    }
+                    let (reg_removed, reg_ver, reg_failed, reg_results) =
+                        reconcile_registry_execution_results(&reg_items, exec.results);
+                    deleted_count = deleted_count.saturating_add(reg_removed);
+                    verification.extend(reg_ver);
+                    failed_items.extend(reg_failed);
+                    registry_results.extend(reg_results);
                 }
                 Err(_) => {
                     for it in &reg_items {
                         failed_items.push(it.path.clone());
                         verification.push(LeftoverVerificationItem {
+                            item_id: it.id.clone(),
                             path: it.path.clone(),
                             status: LeftoverVerificationStatus::Kept,
                             detail: "Kayıt defteri yürütücüsü beklenmeden sonlandı".into(),
@@ -4399,6 +4623,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
             for it in &reg_items {
                 failed_items.push(it.path.clone());
                 verification.push(LeftoverVerificationItem {
+                    item_id: it.id.clone(),
                     path: it.path.clone(),
                     status: LeftoverVerificationStatus::Kept,
                     detail: "Geçerli bir işlem planı olmadan kayıt defteri yazması engellendi".into(),
@@ -4454,6 +4679,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
             };
             failed_items.push(item.path.clone());
             verification.push(LeftoverVerificationItem {
+                item_id: item.id.clone(),
                 path: item.path.clone(),
                 status: LeftoverVerificationStatus::Kept,
                 detail: detail.into(),
@@ -4465,6 +4691,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                 if extension_browser_running {
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
+                        item_id: item.id.clone(),
                         path: item.path.clone(),
                         status: LeftoverVerificationStatus::Kept,
                         detail: "Tarayıcı açık olduğu için eklenti verisi temizlenmedi; tarayıcıyı kapatıp tekrar deneyin".into(),
@@ -4476,6 +4703,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                 if is_path_conflicting_with_installed(&lex_p, &excluded) {
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
+                        item_id: item.id.clone(),
                         path: item.path.clone(),
                         status: LeftoverVerificationStatus::Kept,
                         detail: "Hariç tutulan bir yol veya üst klasörü korundu".into(),
@@ -4487,6 +4715,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                 {
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
+                        item_id: item.id.clone(),
                         path: item.path.clone(),
                         status: LeftoverVerificationStatus::Kept,
                         detail: "Symlink, junction veya çevrimdışı hedef korundu".into(),
@@ -4509,6 +4738,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                     Err(_) => {
                         failed_items.push(item.path.clone());
                         verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
                             path: item.path.clone(),
                             status: LeftoverVerificationStatus::Kept,
                             detail: "Güvenlik engeli".into(),
@@ -4516,71 +4746,181 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                         continue;
                     }
                 };
+                if is_path_conflicting_with_installed(&clean_real, &excluded) {
+                    failed_items.push(item.path.clone());
+                    verification.push(LeftoverVerificationItem {
+                        item_id: item.id.clone(),
+                        path: item.path.clone(),
+                        status: LeftoverVerificationStatus::Kept,
+                        detail: "Hariç tutulan bir yol veya üst klasörü korundu".into(),
+                    });
+                    continue;
+                }
+                #[derive(Debug)]
+                enum VerifiedDeleteError {
+                    Cancelled,
+                    RecycleBinUnsupported,
+                    PathVerification(std::io::Error),
+                    Permanent(policy::PermanentRemoveError),
+                    WorkerJoin,
+                }
                 let candidate = item.clone();
                 let guard = job.clone();
                 let mode = req.delete_mode;
                 let path = clean_real.clone();
                 let removal = tokio::task::spawn_blocking(move || {
-                    if !path.to_string_lossy().eq_ignore_ascii_case(&candidate.path)
-                        || guard.cancelled()
+                    if guard.cancelled() {
+                        return Err(VerifiedDeleteError::Cancelled);
+                    }
+                    #[cfg(windows)]
                     {
-                        return Err(std::io::ErrorKind::Interrupted.into());
+                        crate::windows_system::verify_same_verified_windows_target(
+                            Path::new(&candidate.path),
+                            &path,
+                            candidate.kind == "directory",
+                        )
+                        .map_err(VerifiedDeleteError::PathVerification)?;
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        if normalize_lexical(&path) != normalize_lexical(Path::new(&candidate.path)) {
+                            return Err(VerifiedDeleteError::PathVerification(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "Resolved path does not match candidate path",
+                            )));
+                        }
                     }
                     match mode {
                         LeftoverDeleteMode::RecycleBin => {
                             // REVIEW #3: SHFileOperationW re-resolves by path without holding
                             // a write-locked handle across deletion, so it cannot guarantee
                             // TOCTOU-free identity/content/emptiness. Fail closed with Kept.
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::Unsupported,
-                                "recycle_bin_unlocked",
-                            ));
+                            Err(VerifiedDeleteError::RecycleBinUnsupported)
                         }
-                        LeftoverDeleteMode::Permanent => policy::remove_permanent(&candidate, &guard),
+                        LeftoverDeleteMode::Permanent => policy::remove_permanent(&candidate, &guard)
+                            .map_err(VerifiedDeleteError::Permanent),
                     }
-                }).await.unwrap_or_else(|_| Err(std::io::Error::other("Temizlik işçisi durdu")));
-                if removal.is_ok() && matches!(tokio::fs::try_exists(&clean_real).await, Ok(false))
-                {
-                    deleted_count += 1;
-                    bytes_freed = bytes_freed.saturating_add(item.size_bytes);
-                    verification.push(LeftoverVerificationItem {
-                        path: item.path.clone(),
-                        status: LeftoverVerificationStatus::Removed,
-                        detail: "Doğrulandı".into(),
-                    });
-                } else if removal
-                    .as_ref()
-                    .err()
-                    .is_some_and(|e| e.kind() == std::io::ErrorKind::Unsupported)
-                {
-                    failed_items.push(item.path.clone());
-                    verification.push(LeftoverVerificationItem {
-                        path: item.path.clone(),
-                        status: LeftoverVerificationStatus::Kept,
-                        detail: "Geri Dönüşüm Kutusu işleminde nesne kilidi korunamadığı için hedef korundu; kalıcı silme kullanın".into(),
-                    });
-                } else {
-                    let code = removal.err().and_then(|e| e.raw_os_error());
-                    let detail = match code {
-                        Some(32 | 33) => {
-                            retry |= req.schedule_locked_on_reboot;
-                            "Dosya kilitli • yeniden tarayın"
+                })
+                .await
+                .unwrap_or(Err(VerifiedDeleteError::WorkerJoin));
+                match removal {
+                    Ok(()) => {
+                        let real_exists = tokio::fs::try_exists(&clean_real).await;
+                        let raw_exists = tokio::fs::try_exists(raw_p).await;
+                        if matches!(real_exists, Ok(false)) && matches!(raw_exists, Ok(false)) {
+                            deleted_count += 1;
+                            bytes_freed = bytes_freed.saturating_add(item.size_bytes);
+                            verification.push(LeftoverVerificationItem {
+                                item_id: item.id.clone(),
+                                path: item.path.clone(),
+                                status: LeftoverVerificationStatus::Removed,
+                                detail: "Doğrulandı".into(),
+                            });
+                        } else {
+                            let detail = match (real_exists, raw_exists) {
+                                (Err(e), _) | (_, Err(e)) => match e.raw_os_error() {
+                                    Some(code) => {
+                                        format!("Silme doğrulanamadı (post_delete_verify, os_error={code})")
+                                    }
+                                    None => format!("Silme doğrulanamadı (post_delete_verify: {e})"),
+                                },
+                                _ => "Silme doğrulanamadı (post_delete_verify)".into(),
+                            };
+                            failed_items.push(item.path.clone());
+                            verification.push(LeftoverVerificationItem {
+                                item_id: item.id.clone(),
+                                path: item.path.clone(),
+                                status: LeftoverVerificationStatus::StillPresent,
+                                detail,
+                            });
                         }
-                        Some(5) => "Erişim reddedildi",
-                        _ => "Silme doğrulanamadı",
-                    };
-                    failed_items.push(item.path.clone());
-                    verification.push(LeftoverVerificationItem {
-                        path: item.path.clone(),
-                        status: LeftoverVerificationStatus::StillPresent,
-                        detail: detail.into(),
-                    });
+                    }
+                    Err(VerifiedDeleteError::Cancelled) => {
+                        failed_items.push(item.path.clone());
+                        verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
+                            path: item.path.clone(),
+                            status: LeftoverVerificationStatus::Kept,
+                            detail: "İptal edildi".into(),
+                        });
+                    }
+                    Err(VerifiedDeleteError::RecycleBinUnsupported) => {
+                        failed_items.push(item.path.clone());
+                        verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
+                            path: item.path.clone(),
+                            status: LeftoverVerificationStatus::Kept,
+                            detail: "Geri Dönüşüm Kutusu işleminde nesne kilidi korunamadığı için hedef korundu".into(),
+                        });
+                    }
+                    Err(VerifiedDeleteError::PathVerification(e)) => {
+                        let detail = match e.raw_os_error() {
+                            Some(code) => {
+                                format!("Silme doğrulanamadı (path_verification, os_error={code})")
+                            }
+                            None => format!("Silme doğrulanamadı (path_verification: {e})"),
+                        };
+                        failed_items.push(item.path.clone());
+                        verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
+                            path: item.path.clone(),
+                            status: LeftoverVerificationStatus::StillPresent,
+                            detail,
+                        });
+                    }
+                    Err(VerifiedDeleteError::Permanent(policy::PermanentRemoveError::HandleDelete(e))) => {
+                        let detail = match e.raw_os_error() {
+                            Some(code @ (32 | 33)) => {
+                                retry |= req.schedule_locked_on_reboot;
+                                format!("Dosya kilitli • yeniden tarayın (os_error={code})")
+                            }
+                            Some(5) => "Erişim reddedildi (os_error=5)".into(),
+                            Some(code) => {
+                                format!("Silme doğrulanamadı (handle_delete, os_error={code})")
+                            }
+                            None => format!("Silme doğrulanamadı (handle_delete: {e})"),
+                        };
+                        failed_items.push(item.path.clone());
+                        verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
+                            path: item.path.clone(),
+                            status: LeftoverVerificationStatus::StillPresent,
+                            detail,
+                        });
+                    }
+                    Err(VerifiedDeleteError::Permanent(stage_err)) => {
+                        let stage = match stage_err {
+                            policy::PermanentRemoveError::MissingProof => "missing_proof",
+                            policy::PermanentRemoveError::StampMismatch => "stamp_mismatch",
+                            policy::PermanentRemoveError::Cancelled => "cancelled",
+                            policy::PermanentRemoveError::ReparseDetected => "reparse_detected",
+                            policy::PermanentRemoveError::IdentityChanged => "identity_changed",
+                            policy::PermanentRemoveError::HandleDelete(_) => "handle_delete",
+                        };
+                        failed_items.push(item.path.clone());
+                        verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
+                            path: item.path.clone(),
+                            status: LeftoverVerificationStatus::StillPresent,
+                            detail: format!("Silme doğrulanamadı ({stage})"),
+                        });
+                    }
+                    Err(VerifiedDeleteError::WorkerJoin) => {
+                        failed_items.push(item.path.clone());
+                        verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
+                            path: item.path.clone(),
+                            status: LeftoverVerificationStatus::StillPresent,
+                            detail: "Silme doğrulanamadı (worker_join)".into(),
+                        });
+                    }
                 }
             }
             LeftoverCategory::Firewall => {
                 // Firewall rules are strictly report-only and never deleted.
                 failed_items.push(item.path.clone());
                 verification.push(LeftoverVerificationItem {
+                    item_id: item.id.clone(),
                     path: item.path.clone(),
                     status: LeftoverVerificationStatus::Kept,
                     detail: "Güvenlik duvarı kuralları yalnızca raporlanır".into(),
@@ -4592,6 +4932,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                 // with transactional KTM commit and DPAPI backup verification.
                 failed_items.push(item.path.clone());
                 verification.push(LeftoverVerificationItem {
+                    item_id: item.id.clone(),
                     path: item.path.clone(),
                     status: LeftoverVerificationStatus::Kept,
                     detail: "Geçerli bir işlem planı olmadan kayıt defteri yazması engellendi".into(),
@@ -4612,6 +4953,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                     if matches!(tokio::time::timeout(std::time::Duration::from_secs(10), cmd.status()).await, Ok(Ok(s)) if s.success()) {
                         deleted_count += 1;
                         verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
                             path: item.path.clone(),
                             status: LeftoverVerificationStatus::Removed,
                             detail: "Görev kaldırıldı".into(),
@@ -4619,6 +4961,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                     } else {
                         failed_items.push(item.path.clone());
                         verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
                             path: item.path.clone(),
                             status: LeftoverVerificationStatus::StillPresent,
                             detail: "Kaldırılamadı".into(),
@@ -4629,6 +4972,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                 {
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
+                        item_id: item.id.clone(),
                         path: item.path.clone(),
                         status: LeftoverVerificationStatus::Kept,
                         detail: "Bu işlem bu platformda desteklenmiyor".into(),
@@ -4642,6 +4986,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                 if !valid {
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
+                        item_id: item.id.clone(),
                         path: item.path.clone(),
                         status: LeftoverVerificationStatus::Kept,
                         detail: "Geçersiz servis adı".into(),
@@ -4662,6 +5007,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                     if job.cancelled() || !policy::unchanged(item, &job) {
                         failed_items.push(item.path.clone());
                         verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
                             path: item.path.clone(),
                             status: LeftoverVerificationStatus::Kept,
                             detail: "Silme durduruldu • servis durumu değişmiş olabilir".into(),
@@ -4677,6 +5023,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                     if matches!(tokio::time::timeout(std::time::Duration::from_secs(8), del.status()).await, Ok(Ok(s)) if s.success()) {
                         deleted_count += 1;
                         verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
                             path: item.path.clone(),
                             status: LeftoverVerificationStatus::Removed,
                             detail: "Servis silindi".into(),
@@ -4684,6 +5031,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                     } else {
                         failed_items.push(item.path.clone());
                         verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
                             path: item.path.clone(),
                             status: LeftoverVerificationStatus::StillPresent,
                             detail: "Silinemedi".into(),
@@ -4694,6 +5042,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                 {
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
+                        item_id: item.id.clone(),
                         path: item.path.clone(),
                         status: LeftoverVerificationStatus::Kept,
                         detail: "Bu işlem bu platformda desteklenmiyor".into(),
@@ -4704,6 +5053,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                 if registry_backup_aborted {
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
+                        item_id: item.id.clone(),
                         path: item.path.clone(),
                         status: LeftoverVerificationStatus::Kept,
                         detail: "Yedekleme başarısız oldu, PATH değişikliği iptal edildi".into(),
@@ -4722,6 +5072,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                     if ok {
                         deleted_count += 1;
                         verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
                             path: item.path.clone(),
                             status: LeftoverVerificationStatus::Removed,
                             detail: "PATH güncellendi".into(),
@@ -4729,6 +5080,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                     } else {
                         failed_items.push(item.path.clone());
                         verification.push(LeftoverVerificationItem {
+                            item_id: item.id.clone(),
                             path: item.path.clone(),
                             status: LeftoverVerificationStatus::StillPresent,
                             detail: "Güncellenemedi".into(),
@@ -4739,6 +5091,7 @@ async fn clean_verified(req: LeftoverCleanRequest, job: Job) -> LeftoverCleanRep
                 {
                     failed_items.push(item.path.clone());
                     verification.push(LeftoverVerificationItem {
+                        item_id: item.id.clone(),
                         path: item.path.clone(),
                         status: LeftoverVerificationStatus::Kept,
                         detail: "Bu işlem bu platformda desteklenmiyor".into(),

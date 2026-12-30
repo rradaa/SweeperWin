@@ -1,6 +1,17 @@
 import { api } from '../api.js';
 import { icons } from '../icons.js';
 import {
+  classifyBulkUninstallOutcomes,
+  createDecisionQueue,
+  formatElapsed,
+  generateOperationId,
+  isTargetInSnapshot,
+  mergeBulkUninstallResults,
+  shouldAutoOpenLeftovers,
+  summarizeBulkResultsMap,
+} from '../operationModel.js';
+import { isModalOpen } from '../shell.js';
+import {
   debounce,
   emit,
   escapeHtml,
@@ -22,9 +33,12 @@ let sortDirection = 1;
 const programCollator = new Intl.Collator('tr-TR', { sensitivity: 'base', numeric: true });
 let snapshot = null;
 let loading = false;
-let lastRemovedProgram = null;
-let lastFailedUninstall = null;
-let activeLauncherWait = null; // { program, launcherName, manualScanRequested, cancelledByUser }
+let listRefreshError = null;
+let lastRemovedProgram = null; // { ...program, program, tab, restorePointNote, requiresReboot, inventoryUnconfirmed, stillInstalled }
+let lastFailedUninstall = null; // { program, message, errorKind, restorePointNote, offerRefreshOnly }
+let lastBulkSummary = null; // { title, detail, kind, succeededTarget, tab, inventoryUnconfirmed, stillInstalled, offerRefreshOnly }
+const decisionQueue = createDecisionQueue();
+const activeLauncherWaits = new Map(); // operationId -> { program, launcherName, operationId, startedAt, stopRequested, stopRequesting, stopError, manualScanRequested, timer }
 let renderBatchToken = 0;
 
 // Module-level locks surviving tab switches and re-renders
@@ -448,32 +462,84 @@ export function renderPrograms(container, options = {}) {
         </div>
       </section>
 
-      <!-- Active Steam / Launcher Protocol Uninstall Wait Banner (non-blocking) -->
-      ${activeLauncherWait && !activeLauncherWait.dismissed ? `
-        <div class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
-          <div class="flex flex-col min-w-0">
-            <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(activeLauncherWait.launcherName)} kaldırma penceresi açıldı, onayınız bekleniyor...</span>
-            <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(activeLauncherWait.program.name)} • İşlem ${escapeHtml(activeLauncherWait.launcherName)} üzerinden tamamlandığında otomatik olarak kalıntı taramasına geçilecektir.</span>
+      <!-- Active Inline Decision Panel (FIFO queue, replaces blocking window.confirm) -->
+      ${(() => {
+        const activeDecision = decisionQueue.current();
+        if (!activeDecision) return '';
+        const queueTotal = decisionQueue.size();
+        const queueBadge = queueTotal > 1 ? ` (1/${queueTotal})` : '';
+        return `
+        <div id="prog-decision-panel" role="region" aria-label="İşlem onayı" class="sw-glass sw-enter px-lg py-md rounded-lg flex items-center justify-between gap-md flex-wrap">
+          <div class="flex flex-col gap-xs min-w-0">
+            <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">${escapeHtml(activeDecision.title)}${escapeHtml(queueBadge)}</span>
+            ${activeDecision.detail ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(activeDecision.detail)}</span>` : ''}
+            ${activeDecision.riskNote ? `<span class="font-label text-label-sm text-warning">${escapeHtml(activeDecision.riskNote)}</span>` : ''}
           </div>
           <div class="flex items-center gap-sm shrink-0">
-            <button id="btn-manual-leftover-scan" type="button" class="inline-flex items-center gap-xs px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 transition-opacity duration-state-change">
+            <button id="btn-decision-cancel" data-decision-id="${escapeHtml(activeDecision.id)}" type="button" class="px-lg py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-sm hover:opacity-90">Vazgeç</button>
+            <button id="btn-decision-confirm" data-decision-id="${escapeHtml(activeDecision.id)}" type="button" class="px-lg py-xs rounded-full bg-destructive text-on-destructive font-label text-label-sm hover:opacity-90">${escapeHtml(activeDecision.confirmLabel)}</button>
+          </div>
+        </div>
+        `;
+      })()}
+
+      <!-- Active Steam / Launcher Protocol Uninstall Wait Banners (per operationId) -->
+      ${Array.from(activeLauncherWaits.values()).map((waitCtx) => `
+        <div data-launcher-wait="${escapeHtml(waitCtx.operationId)}" class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
+          <div class="flex flex-col min-w-0">
+            <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(waitCtx.launcherName)} bekleme aşamasında • ${escapeHtml(waitCtx.program.name)}</span>
+            <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${waitCtx.stopRequested ? 'Durdurma istendi. İşlem yanıtı bekleniyor.' : (waitCtx.stopError ? escapeHtml(waitCtx.stopError) : (waitCtx.manualScanRequested ? 'Asıl yanıt bekleniyor. Yanıt sonrası kalıntılar taranacak.' : `${escapeHtml(waitCtx.launcherName)} kaldırma penceresi yanıtı bekleniyor.`))}</span>
+            <span data-wait-elapsed="${escapeHtml(waitCtx.operationId)}" aria-live="off" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant ${Date.now() - waitCtx.startedAt >= 5000 ? '' : 'hidden'}">${formatElapsed(Date.now() - waitCtx.startedAt)}</span>
+          </div>
+          <div class="flex items-center gap-sm shrink-0">
+            <button data-manual-scan-wait="${escapeHtml(waitCtx.operationId)}" type="button" ${waitCtx.manualScanRequested ? 'disabled' : ''} class="inline-flex items-center gap-xs px-lg py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-sm hover:opacity-90 transition-opacity duration-state-change ${waitCtx.manualScanRequested ? 'opacity-60' : ''}">
               ${icons.search('w-3.5 h-3.5')}
-              <span>Kaldırdım, Kalıntıları Tara</span>
+              <span>${waitCtx.manualScanRequested ? 'Yanıt bekleniyor' : 'Kalıntıları tara'}</span>
             </button>
-            <button id="btn-cancel-launcher-wait" type="button" class="px-lg py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-sm hover:text-destructive transition-colors duration-state-change">İptal Et</button>
+            <button data-cancel-wait="${escapeHtml(waitCtx.operationId)}" type="button" ${waitCtx.stopRequesting || waitCtx.stopRequested ? 'disabled' : ''} class="px-lg py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-sm hover:text-destructive transition-colors duration-state-change ${waitCtx.stopRequesting || waitCtx.stopRequested ? 'opacity-60' : ''}">${waitCtx.stopRequested ? 'Durdurma istendi' : (waitCtx.stopRequesting ? 'İsteniyor...' : 'Beklemeyi durdur')}</button>
+          </div>
+        </div>
+      `).join('')}
+
+      <!-- List Refresh Error Banner (does not mask uninstall outcome) -->
+      ${listRefreshError ? `
+        <div role="status" class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
+          <span class="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">Liste yenilenemedi: ${escapeHtml(listRefreshError)}</span>
+          <div class="flex items-center gap-sm shrink-0">
+            <button id="btn-retry-list-only" type="button" class="px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">Listeyi yenile</button>
+            <button id="btn-dismiss-list-err" type="button" aria-label="Kapat" class="p-xs text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">${icons.close('w-4 h-4')}</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- Optional Bulk Result Summary -->
+      ${lastBulkSummary ? `
+        <div role="status" class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
+          <div class="flex flex-col min-w-0">
+            <span class="font-title text-title-md ${lastBulkSummary.kind === 'error' ? 'text-destructive' : 'text-light-on-surface dark:text-dark-on-surface'}">${escapeHtml(lastBulkSummary.title)}</span>
+            ${lastBulkSummary.detail ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(lastBulkSummary.detail)}</span>` : ''}
+            ${lastBulkSummary.stillInstalled ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Hedef listede hâlâ görünüyor.</span>` : (lastBulkSummary.inventoryUnconfirmed ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Liste doğrulanamadı.</span>` : '')}
+          </div>
+          <div class="flex items-center gap-sm shrink-0">
+            ${lastBulkSummary.offerRefreshOnly || lastBulkSummary.stillInstalled || lastBulkSummary.inventoryUnconfirmed
+              ? `<button id="btn-bulk-refresh-only" type="button" class="px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">Listeyi yenile</button>`
+              : (lastBulkSummary.succeededTarget ? `<button id="btn-bulk-leftovers" type="button" class="px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">Kalıntıları tara</button>` : '')}
+            <button id="btn-dismiss-bulk" type="button" aria-label="Kapat" class="p-xs text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">${icons.close('w-4 h-4')}</button>
           </div>
         </div>
       ` : ''}
 
       <!-- Optional Failed Uninstall Recovery Pill -->
       ${lastFailedUninstall ? `
-        <div class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
+        <div role="status" class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
           <div class="flex flex-col min-w-0">
             <span class="font-title text-title-md text-destructive truncate">${escapeHtml(lastFailedUninstall.program.name)} kaldırılamadı</span>
             <span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(lastFailedUninstall.message)}</span>
+            ${lastFailedUninstall.restorePointNote ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(lastFailedUninstall.restorePointNote)}</span>` : ''}
           </div>
           <div class="flex items-center gap-sm shrink-0">
-            ${lastFailedUninstall.errorKind !== 'uwp_protected' && lastFailedUninstall.errorKind !== 'cancelled' ? `<button id="btn-retry-force" type="button" ${isRetryingForce ? 'disabled' : ''} class="px-lg py-xs rounded-full bg-destructive text-on-destructive font-label text-label-sm hover:opacity-90 ${isRetryingForce ? 'opacity-60' : ''}">${isRetryingForce ? 'İşleniyor...' : (lastFailedUninstall.errorKind === 'ghost_entry' ? 'Kayıt Girdisini Temizle' : 'Zorla Kaldır')}</button>` : ''}
+            ${lastFailedUninstall.offerRefreshOnly ? `<button id="btn-failed-refresh-only" type="button" class="px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">Listeyi yenile</button>` : ''}
+            ${lastFailedUninstall.errorKind !== 'uwp_protected' && lastFailedUninstall.errorKind !== 'cancelled' ? `<button id="btn-retry-force" type="button" ${isRetryingForce ? 'disabled' : ''} class="px-lg py-xs rounded-full bg-destructive text-on-destructive font-label text-label-sm hover:opacity-90 ${isRetryingForce ? 'opacity-60' : ''}">${isRetryingForce ? 'İşleniyor...' : (lastFailedUninstall.errorKind === 'ghost_entry' ? 'Kayıt girdisini temizle' : 'Zorla kaldır')}</button>` : ''}
             <button id="btn-failed-reboot-scan" type="button" class="px-lg py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-sm hover:opacity-90">Yeniden Başlatma Sonrası Tara</button>
             <button id="btn-dismiss-failed" type="button" aria-label="Kapat" class="p-xs text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">${icons.close('w-4 h-4')}</button>
           </div>
@@ -482,16 +548,24 @@ export function renderPrograms(container, options = {}) {
 
       <!-- Optional Post-Uninstall Leftovers Action Pill -->
       ${lastRemovedProgram ? `
-        <div class="sw-glass sw-enter px-lg py-sm rounded-full flex items-center justify-between gap-md flex-wrap">
-          <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(lastRemovedProgram.name)} kaldırıldı</span>
+        <div role="status" class="sw-glass sw-enter px-lg py-sm rounded-lg flex items-center justify-between gap-md flex-wrap">
+          <div class="flex flex-col min-w-0">
+            <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(lastRemovedProgram.name)} kaldırıldı</span>
+            ${lastRemovedProgram.restorePointNote ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">${escapeHtml(lastRemovedProgram.restorePointNote)}</span>` : ''}
+            ${lastRemovedProgram.stillInstalled ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">Program listede hâlâ görünüyor.</span>` : (lastRemovedProgram.inventoryUnconfirmed ? `<span class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">Liste doğrulanamadı.</span>` : '')}
+          </div>
           <div class="flex items-center gap-sm shrink-0">
-            <button id="btn-scan-leftovers" type="button" class="inline-flex items-center gap-xs px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 transition-opacity duration-state-change">
-              ${icons.search('w-3.5 h-3.5')}
-              <span>Kalıntıları Tara</span>
-            </button>
-            <button id="btn-schedule-reboot-scan" type="button" class="inline-flex items-center gap-xs px-lg py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-sm hover:opacity-90 transition-opacity duration-state-change">
-              <span>Yeniden Başlatma Sonrası Tara</span>
-            </button>
+            ${lastRemovedProgram.stillInstalled || lastRemovedProgram.inventoryUnconfirmed ? `
+              <button id="btn-removed-refresh-only" type="button" class="px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">Listeyi yenile</button>
+            ` : `
+              <button id="btn-scan-leftovers" type="button" class="inline-flex items-center gap-xs px-lg py-xs rounded-full bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 transition-opacity duration-state-change">
+                ${icons.search('w-3.5 h-3.5')}
+                <span>Kalıntıları tara</span>
+              </button>
+              <button id="btn-schedule-reboot-scan" type="button" class="inline-flex items-center gap-xs px-lg py-xs rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-sm hover:opacity-90 transition-opacity duration-state-change">
+                <span>Yeniden Başlatma Sonrası Tara</span>
+              </button>
+            `}
             <button id="btn-dismiss-leftovers" type="button" aria-label="Kapat" class="p-xs text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">${icons.close('w-4 h-4')}</button>
           </div>
         </div>
@@ -591,6 +665,88 @@ export function renderPrograms(container, options = {}) {
     });
   });
 
+  const askInlineDecision = (config) => {
+    const promise = decisionQueue.enqueue(config);
+    if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
+    return promise;
+  };
+
+  const reconcileRemovedStatusWithSnapshot = () => {
+    if (lastRemovedProgram) {
+      lastRemovedProgram.stillInstalled = isTargetInSnapshot(
+        snapshot,
+        lastRemovedProgram.program || lastRemovedProgram,
+        lastRemovedProgram.tab,
+      );
+      lastRemovedProgram.inventoryUnconfirmed = false;
+    }
+    if (lastBulkSummary?.succeededTarget) {
+      lastBulkSummary.stillInstalled = isTargetInSnapshot(
+        snapshot,
+        lastBulkSummary.succeededTarget,
+        lastBulkSummary.tab,
+      );
+      lastBulkSummary.inventoryUnconfirmed = false;
+      if (!lastBulkSummary.stillInstalled) {
+        lastBulkSummary.offerRefreshOnly = false;
+      }
+    }
+  };
+
+  const refreshInventorySafe = async () => {
+    try {
+      snapshot = await api.getPrograms({ refresh: true });
+      listRefreshError = null;
+      reconcileRemovedStatusWithSnapshot();
+      return true;
+    } catch (err) {
+      listRefreshError = err?.message || 'Program listesi alınamadı.';
+      return false;
+    }
+  };
+
+  const startLauncherWait = (item, launcherName, operationId) => {
+    const existing = activeLauncherWaits.get(operationId);
+    if (existing?.timer) clearInterval(existing.timer);
+    const ctx = {
+      program: item,
+      launcherName,
+      operationId,
+      startedAt: Date.now(),
+      stopRequested: false,
+      stopRequesting: false,
+      stopError: null,
+      manualScanRequested: false,
+      timer: null,
+    };
+    ctx.timer = setInterval(() => {
+      if (activeLauncherWaits.get(operationId) !== ctx) {
+        clearInterval(ctx.timer);
+        return;
+      }
+      const el = document.querySelector(`[data-wait-elapsed="${CSS.escape(operationId)}"]`);
+      if (!el) return;
+      const elapsed = Date.now() - ctx.startedAt;
+      if (elapsed >= 5000) {
+        el.textContent = formatElapsed(elapsed);
+        el.classList.remove('hidden');
+      }
+    }, 1000);
+    activeLauncherWaits.set(operationId, ctx);
+    return ctx;
+  };
+
+  const stopLauncherWait = (ctx) => {
+    if (!ctx) return;
+    if (ctx.timer) {
+      clearInterval(ctx.timer);
+      ctx.timer = null;
+    }
+    if (activeLauncherWaits.get(ctx.operationId) === ctx) {
+      activeLauncherWaits.delete(ctx.operationId);
+    }
+  };
+
   const handleRemoveProgram = async (id, btn) => {
     if (removingProgramIds.has(id) || isBulkRemoving) return;
     const tabAtStart = activeTab;
@@ -604,20 +760,10 @@ export function renderPrograms(container, options = {}) {
       btn.classList.add('opacity-60');
     }
 
+    const opId = generateOperationId('uninst');
     const launcherName = tabAtStart !== 'extensions' && !item.isBroken ? detectLauncherLabel(item) : null;
     let waitCtx = null;
     try {
-      if (launcherName) {
-        waitCtx = {
-          program: item,
-          launcherName,
-          manualScanRequested: false,
-          cancelledByUser: false,
-          dismissed: false,
-        };
-        activeLauncherWait = waitCtx;
-        if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
-      }
       let outcome;
       if (tabAtStart === 'extensions') {
         outcome = await api.removeExtension({
@@ -628,72 +774,111 @@ export function renderPrograms(container, options = {}) {
           closeBrowser: false,
         });
         if (outcome?.browserRunning) {
-          const confirmClose = window.confirm(`${outcome.message}\n\n${item.browser} kapatılıp kaldırmaya devam edilsin mi?`);
-          if (confirmClose) {
-            outcome = await api.removeExtension({
-              path: item.path,
-              name: item.name,
-              browser: item.browser,
-              managedByPolicy: Boolean(item.managedByPolicy),
-              closeBrowser: true,
-            });
-          }
+          const confirmClose = await askInlineDecision({
+            title: `${item.name} • ${item.browser} çalışıyor`,
+            detail: outcome.message || `${item.browser} açık olduğu için uzantı kaldırılamadı.`,
+            riskNote: 'Tarayıcı kapatıldığında kaydedilmemiş değişiklikler kaybolabilir.',
+            confirmLabel: `${item.browser} kapat ve kaldır`,
+          });
+          if (!confirmClose) return;
+          outcome = await api.removeExtension({
+            path: item.path,
+            name: item.name,
+            browser: item.browser,
+            managedByPolicy: Boolean(item.managedByPolicy),
+            closeBrowser: true,
+          });
         }
       } else if (item.isBroken) {
-        const confirmGhost = window.confirm(`"${item.name}" için kaldırıcı dosyası bulunamadı (Kırık / Hayalet Kayıt).\n\nKayıt girdisini yedekleyip temizlemek ve kalan dosyaları taramak ister misiniz?`);
-        if (!confirmGhost) {
-          return;
-        }
-        outcome = await api.forceUninstallProgram(item, { closeRunning: true });
+        const confirmGhost = await askInlineDecision({
+          title: `${item.name} hayalet kayıt`,
+          detail: 'Kaldırıcı dosyası bulunamadı. Kayıt girdisi yedeklenip temizlenecek.',
+          riskNote: '',
+          confirmLabel: 'Kayıt girdisini temizle',
+        });
+        if (!confirmGhost) return;
+        outcome = await api.forceUninstallProgram(item, { closeRunning: true, operationId: opId });
       } else {
+        if (launcherName) {
+          waitCtx = startLauncherWait(item, launcherName, opId);
+          if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
+        }
         const askRunning = state.settings?.checkRunningProcesses !== false;
-        outcome = await api.uninstallProgram(item, { closeRunning: !askRunning });
+        outcome = await api.uninstallProgram(item, { closeRunning: !askRunning, operationId: opId });
         if (askRunning && outcome?.errorKind === 'active_processes') {
+          if (waitCtx) stopLauncherWait(waitCtx);
+          const procCount = Array.isArray(outcome.activeProcesses) ? outcome.activeProcesses.length : 0;
           const procNames = (outcome.activeProcesses || []).map((p) => p.name).join(', ');
-          const confirmClose = window.confirm(`${outcome.message}${procNames ? `\n\nSüreçler: ${procNames}` : ''}\n\nSüreçleri kapatıp kaldırmaya devam edilsin mi?`);
-          if (confirmClose) {
-            outcome = await api.uninstallProgram(item, { closeRunning: true });
+          const confirmLabel = procCount > 0 ? `${procCount} işlemi kapat ve kaldır` : 'İşlemleri kapat ve kaldır';
+          const confirmClose = await askInlineDecision({
+            title: `${item.name} çalışıyor`,
+            detail: procNames ? `Çalışan süreçler: ${procNames}` : (outcome.message || 'Çalışan süreçler tespit edildi.'),
+            riskNote: 'İşlemler kapatıldığında kaydedilmemiş değişiklikler kaybolabilir.',
+            confirmLabel,
+          });
+          if (!confirmClose) return;
+          const retryOpId = generateOperationId('uninst');
+          if (launcherName) {
+            waitCtx = startLauncherWait(item, launcherName, retryOpId);
+            if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
           }
+          outcome = await api.uninstallProgram(item, { closeRunning: true, operationId: retryOpId });
         } else if (outcome?.errorKind === 'ghost_entry') {
-          const confirmGhost = window.confirm(`${outcome.message}\n\nKalan dosyaları tarayıp bu hayalet kaydı listeden temizlemek ister misiniz?`);
-          if (confirmGhost) {
-            outcome = await api.forceUninstallProgram(item, { closeRunning: true });
-          }
+          if (waitCtx) stopLauncherWait(waitCtx);
+          const confirmGhost = await askInlineDecision({
+            title: `${item.name} hayalet kayıt`,
+            detail: outcome.message || 'Kaldırıcı dosyası bulunamadı. Kayıt girdisi temizlenebilir.',
+            riskNote: '',
+            confirmLabel: 'Kayıt girdisini temizle',
+          });
+          if (!confirmGhost) return;
+          outcome = await api.forceUninstallProgram(item, {
+            closeRunning: true,
+            operationId: generateOperationId('force'),
+          });
         }
       }
-      if (waitCtx && activeLauncherWait === waitCtx) activeLauncherWait = null;
-      if (waitCtx?.manualScanRequested) {
-        snapshot = await api.getPrograms({ refresh: true });
-        if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
-        return;
-      }
-      if (waitCtx?.cancelledByUser) {
-        if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
-        return;
-      }
-      if (outcome?.restorePointCreated === false) {
-        showToast(outcome.restorePointMessage || 'Sistem geri yükleme noktası oluşturulamadı.', 'info');
-      }
-      snapshot = await api.getPrograms({ refresh: true });
-      selectedIds.delete(id);
-      let shouldAutoOpenLeftovers = false;
+
+      const manualScanRequested = Boolean(waitCtx?.manualScanRequested);
+      if (waitCtx) stopLauncherWait(waitCtx);
+
+      // Record outcome BEFORE refreshing inventory so a refresh error never masks the result.
+      const rpNote = outcome?.restorePointCreated === false
+        ? (outcome.restorePointMessage || 'Sistem geri yükleme noktası oluşturulamadı.')
+        : '';
+      const isExplicitSuccess = outcome?.success === true;
+      let shouldOpen = false;
       let removedTarget = null;
-      if (outcome && outcome.success === false) {
-        if (outcome.errorKind === 'cancelled') {
+
+      if (!isExplicitSuccess) {
+        lastRemovedProgram = null;
+        const refreshOk = await refreshInventorySafe();
+        const stillInstalled = refreshOk ? isTargetInSnapshot(snapshot, item, tabAtStart) : null;
+        if (outcome?.errorKind === 'cancelled') {
           lastFailedUninstall = null;
-          showToast(outcome.message || `${item.name} kaldırma işlemi iptal edildi.`, 'info');
+          lastBulkSummary = {
+            kind: 'info',
+            title: `${item.name} kaldırma beklemesi durduruldu`,
+            detail: rpNote || outcome.message || '',
+            succeededTarget: null,
+            tab: tabAtStart,
+            inventoryUnconfirmed: !refreshOk,
+            stillInstalled: stillInstalled === true,
+            offerRefreshOnly: !refreshOk || stillInstalled === true,
+          };
         } else {
-          if (outcome.errorKind) {
-            lastFailedUninstall = {
-              program: item,
-              message: outcome.message || `${item.name} kaldırılamadı.`,
-              errorKind: outcome.errorKind,
-            };
-          }
-          showToast(outcome.message || `${item.name} kaldırılamadı.`, 'error');
+          lastBulkSummary = null;
+          lastFailedUninstall = {
+            program: item,
+            message: outcome?.message || `${item.name} kaldırılamadı veya sonuç doğrulanamadı.`,
+            errorKind: outcome?.errorKind || null,
+            restorePointNote: rpNote,
+            offerRefreshOnly: !refreshOk || stillInstalled === true,
+          };
         }
       } else {
         lastFailedUninstall = null;
+        lastBulkSummary = null;
         removedTarget = tabAtStart === 'extensions'
           ? {
               id: item.id,
@@ -706,29 +891,62 @@ export function renderPrograms(container, options = {}) {
               profile: item.profile || '',
             }
           : item;
-        lastRemovedProgram = removedTarget;
+        lastRemovedProgram = {
+          ...removedTarget,
+          program: removedTarget,
+          tab: tabAtStart,
+          restorePointNote: rpNote,
+          requiresReboot: Boolean(outcome.requiresReboot),
+          inventoryUnconfirmed: true,
+          stillInstalled: false,
+        };
+        selectedIds.delete(id);
         notifyDataMutated();
-        showToast(outcome?.message || `${item.name} kaldırıldı.`, 'success');
-        if (outcome?.requiresReboot) {
+        if (outcome.requiresReboot) {
           try {
             const pendingRes = await api.listPendingScans();
             state.pendingScans = Array.isArray(pendingRes?.items) ? pendingRes.items : state.pendingScans;
             state.pendingBannerDismissed = false;
             emit('pending');
           } catch (_) {}
-        } else if (isAutoLeftoverScanEnabled()) {
-          shouldAutoOpenLeftovers = true;
         }
+
+        const refreshOk = await refreshInventorySafe();
+        const stillInstalled = refreshOk ? isTargetInSnapshot(snapshot, item, tabAtStart) : null;
+        lastRemovedProgram = {
+          ...removedTarget,
+          program: removedTarget,
+          tab: tabAtStart,
+          restorePointNote: rpNote,
+          requiresReboot: Boolean(outcome.requiresReboot),
+          inventoryUnconfirmed: !refreshOk,
+          stillInstalled: stillInstalled === true,
+        };
+
+        shouldOpen = shouldAutoOpenLeftovers({
+          outcome,
+          refreshOk,
+          stillInstalled,
+          autoScanEnabled: isAutoLeftoverScanEnabled(),
+          manualRequested: manualScanRequested,
+          isViewActive: state.activeView === 'programs',
+          modalOpen: isModalOpen(),
+        });
       }
+
       if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
-      if (shouldAutoOpenLeftovers && removedTarget) {
+      if (shouldOpen && removedTarget && state.activeView === 'programs' && !isModalOpen()) {
         openLeftoversModal(removedTarget);
       }
     } catch (err) {
-      if (waitCtx && activeLauncherWait === waitCtx) activeLauncherWait = null;
-      if (!waitCtx?.cancelledByUser) {
-        showToast(err.message || 'Kaldırma başarısız.', 'error');
-      }
+      if (waitCtx) stopLauncherWait(waitCtx);
+      lastFailedUninstall = {
+        program: item,
+        message: err?.message || 'Kaldırma başarısız.',
+        errorKind: null,
+        restorePointNote: '',
+        offerRefreshOnly: true,
+      };
     } finally {
       removingProgramIds.delete(id);
       if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
@@ -794,23 +1012,52 @@ export function renderPrograms(container, options = {}) {
 
   renderRowsProgressive(tbodyEl, list, scrollWrap, prevTableScroll);
 
-  document.getElementById('btn-prog-refresh')?.addEventListener('click', async () => {
-    if (loading) return;
-    loading = true;
-    renderPrograms(getLiveProgramsContainer(container));
-    showToast('Program listesi yenileniyor...');
-    try {
-      snapshot = await api.getPrograms({ refresh: true });
-    } catch (err) {
-      showToast(err.message || 'Programlar alınamadı.', 'error');
-    } finally {
-      loading = false;
-      if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
+  document.getElementById('btn-decision-cancel')?.addEventListener('click', (e) => {
+    const id = e.currentTarget.getAttribute('data-decision-id');
+    if (decisionQueue.resolveCurrent(id, false) && state.activeView === 'programs') {
+      renderPrograms(getLiveProgramsContainer(container));
+    }
+  });
+  document.getElementById('btn-decision-confirm')?.addEventListener('click', (e) => {
+    const id = e.currentTarget.getAttribute('data-decision-id');
+    if (decisionQueue.resolveCurrent(id, true) && state.activeView === 'programs') {
+      renderPrograms(getLiveProgramsContainer(container));
     }
   });
 
+  const handleListRefreshOnly = async () => {
+    if (loading) return;
+    loading = true;
+    renderPrograms(getLiveProgramsContainer(container));
+    await refreshInventorySafe();
+    loading = false;
+    if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
+  };
+
+  document.getElementById('btn-prog-refresh')?.addEventListener('click', () => void handleListRefreshOnly());
+  document.getElementById('btn-retry-list-only')?.addEventListener('click', () => void handleListRefreshOnly());
+  document.getElementById('btn-removed-refresh-only')?.addEventListener('click', () => void handleListRefreshOnly());
+  document.getElementById('btn-failed-refresh-only')?.addEventListener('click', () => void handleListRefreshOnly());
+  document.getElementById('btn-bulk-refresh-only')?.addEventListener('click', () => void handleListRefreshOnly());
+  document.getElementById('btn-dismiss-list-err')?.addEventListener('click', () => {
+    listRefreshError = null;
+    renderPrograms(getLiveProgramsContainer(container));
+  });
+
+  document.getElementById('btn-bulk-leftovers')?.addEventListener('click', () => {
+    if (lastBulkSummary?.succeededTarget && !lastBulkSummary.stillInstalled && !lastBulkSummary.inventoryUnconfirmed) {
+      openLeftoversModal(lastBulkSummary.succeededTarget);
+    }
+  });
+  document.getElementById('btn-dismiss-bulk')?.addEventListener('click', () => {
+    lastBulkSummary = null;
+    renderPrograms(getLiveProgramsContainer(container));
+  });
+
   document.getElementById('btn-scan-leftovers')?.addEventListener('click', () => {
-    if (lastRemovedProgram) openLeftoversModal(lastRemovedProgram);
+    if (lastRemovedProgram && !lastRemovedProgram.stillInstalled && !lastRemovedProgram.inventoryUnconfirmed) {
+      openLeftoversModal(lastRemovedProgram.program || lastRemovedProgram);
+    }
   });
 
   document.getElementById('btn-schedule-reboot-scan')?.addEventListener('click', async () => {
@@ -833,7 +1080,6 @@ export function renderPrograms(container, options = {}) {
       state.pendingScans = Array.isArray(res?.items) ? res.items : state.pendingScans;
       state.pendingBannerDismissed = false;
       emit('pending');
-      showToast(`${lastRemovedProgram.name} için yeniden başlatma sonrası kalıntı taraması kaydedildi.`, 'success');
       lastRemovedProgram = null;
       renderPrograms(getLiveProgramsContainer(container));
     } catch (err) {
@@ -841,37 +1087,44 @@ export function renderPrograms(container, options = {}) {
     }
   });
 
-  document.getElementById('btn-cancel-launcher-wait')?.addEventListener('click', async () => {
-    if (!activeLauncherWait) return;
-    const ctx = activeLauncherWait;
-    ctx.cancelledByUser = true;
-    ctx.dismissed = true;
-    if (ctx.program?.id) removingProgramIds.delete(ctx.program.id);
-    const name = ctx.program?.name || 'Oyun';
-    try {
-      await api.cancelUninstall();
-    } catch (_) {}
-    showToast(`${name} kaldırma beklemesi iptal edildi.`);
-    if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
+  container.querySelectorAll('[data-cancel-wait]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const opId = btn.getAttribute('data-cancel-wait');
+      const ctx = opId ? activeLauncherWaits.get(opId) : null;
+      if (!ctx || ctx.stopRequesting || ctx.stopRequested) return;
+      ctx.stopRequesting = true;
+      ctx.stopError = null;
+      if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
+      try {
+        const res = await api.cancelUninstall(ctx.operationId);
+        if (activeLauncherWaits.get(opId) !== ctx) return;
+        if (res?.cancelled === true) {
+          ctx.stopRequested = true;
+        } else {
+          ctx.stopError = 'Durdurma isteği eşleşmedi. Tekrar deneyebilirsiniz.';
+        }
+      } catch (_) {
+        if (activeLauncherWaits.get(opId) !== ctx) return;
+        ctx.stopError = 'Durdurma isteği gönderilemedi. Tekrar deneyebilirsiniz.';
+      } finally {
+        if (activeLauncherWaits.get(opId) === ctx) {
+          ctx.stopRequesting = false;
+          if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
+        }
+      }
+    });
   });
 
-  document.getElementById('btn-manual-leftover-scan')?.addEventListener('click', async () => {
-    if (!activeLauncherWait) return;
-    const ctx = activeLauncherWait;
-    const target = ctx.program;
-    ctx.manualScanRequested = true;
-    ctx.dismissed = true;
-    if (target?.id) removingProgramIds.delete(target.id);
-    try {
-      await api.cancelUninstall();
-    } catch (_) {}
-    try {
-      snapshot = await api.getPrograms({ refresh: true });
-    } catch (_) {}
-    lastRemovedProgram = target;
-    notifyDataMutated();
-    if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
-    openLeftoversModal(target);
+  container.querySelectorAll('[data-manual-scan-wait]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const opId = btn.getAttribute('data-manual-scan-wait');
+      const ctx = opId ? activeLauncherWaits.get(opId) : null;
+      if (!ctx || ctx.manualScanRequested) return;
+      // Do NOT cancel and do NOT open leftovers while uninstall is still waiting.
+      // Defer scan until the real uninstall response resolves and inventory confirms removal.
+      ctx.manualScanRequested = true;
+      if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
+    });
   });
 
   document.getElementById('btn-dismiss-leftovers')?.addEventListener('click', () => {
@@ -885,31 +1138,88 @@ export function renderPrograms(container, options = {}) {
   });
 
   document.getElementById('btn-retry-force')?.addEventListener('click', async () => {
-    if (isRetryingForce) return;
     const target = lastFailedUninstall?.program;
-    if (!target) return;
+    if (!target || isRetryingForce || removingProgramIds.has(target.id)) return;
+    const tabAtStart = activeTab;
+    const isGhost = lastFailedUninstall?.errorKind === 'ghost_entry';
+    removingProgramIds.add(target.id);
     isRetryingForce = true;
-    if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
     try {
-      const outcome = await api.forceUninstallProgram(target, { closeRunning: true });
-      if (outcome?.restorePointCreated === false) {
-        showToast(outcome.restorePointMessage || 'Sistem geri yükleme noktası oluşturulamadı.', 'info');
-      }
-      snapshot = await api.getPrograms({ refresh: true });
-      if (outcome && outcome.success === false) {
-        showToast(outcome.message || `${target.name} zorla kaldırılamadı.`, 'error');
+      const ok = await askInlineDecision({
+        title: isGhost ? `${target.name} kayıt girdisini temizle` : `${target.name} zorla kaldır`,
+        detail: isGhost
+          ? 'Kayıt girdisi yedeklenip temizlenecek.'
+          : 'Zorla kaldırma işlemi mevcut süreçleri kapatıp kayıt girdisini temizleyebilir.',
+        riskNote: isGhost ? '' : 'Çalışan süreçlerde kaydedilmemiş değişiklikler kaybolabilir.',
+        confirmLabel: isGhost ? 'Kayıt girdisini temizle' : 'Zorla kaldır',
+      });
+      if (!ok) return;
+      if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
+      const outcome = await api.forceUninstallProgram(target, {
+        closeRunning: true,
+        operationId: generateOperationId('force'),
+      });
+      const rpNote = outcome?.restorePointCreated === false
+        ? (outcome.restorePointMessage || 'Sistem geri yükleme noktası oluşturulamadı.')
+        : '';
+      const isExplicitSuccess = outcome?.success === true;
+      let shouldOpen = false;
+      if (!isExplicitSuccess) {
+        const refreshOk = await refreshInventorySafe();
+        const stillInstalled = refreshOk ? isTargetInSnapshot(snapshot, target, tabAtStart) : null;
+        lastFailedUninstall = {
+          program: target,
+          message: outcome?.message || `${target.name} zorla kaldırılamadı veya sonuç doğrulanamadı.`,
+          errorKind: outcome?.errorKind || null,
+          restorePointNote: rpNote,
+          offerRefreshOnly: !refreshOk || stillInstalled === true,
+        };
       } else {
         lastFailedUninstall = null;
-        lastRemovedProgram = target;
+        lastRemovedProgram = {
+          ...target,
+          program: target,
+          tab: tabAtStart,
+          restorePointNote: rpNote,
+          requiresReboot: Boolean(outcome.requiresReboot),
+          inventoryUnconfirmed: true,
+          stillInstalled: false,
+        };
         notifyDataMutated();
-        showToast(outcome?.message || `${target.name} zorla kaldırıldı.`, 'success');
-        if (!outcome?.requiresReboot && isAutoLeftoverScanEnabled()) {
-          openLeftoversModal(target);
-        }
+        const refreshOk = await refreshInventorySafe();
+        const stillInstalled = refreshOk ? isTargetInSnapshot(snapshot, target, tabAtStart) : null;
+        lastRemovedProgram = {
+          ...target,
+          program: target,
+          tab: tabAtStart,
+          restorePointNote: rpNote,
+          requiresReboot: Boolean(outcome.requiresReboot),
+          inventoryUnconfirmed: !refreshOk,
+          stillInstalled: stillInstalled === true,
+        };
+        shouldOpen = shouldAutoOpenLeftovers({
+          outcome,
+          refreshOk,
+          stillInstalled,
+          autoScanEnabled: isAutoLeftoverScanEnabled(),
+          manualRequested: false,
+          isViewActive: state.activeView === 'programs',
+          modalOpen: isModalOpen(),
+        });
+      }
+      if (shouldOpen && state.activeView === 'programs' && !isModalOpen()) {
+        openLeftoversModal(target);
       }
     } catch (err) {
-      showToast(err.message || 'Zorla kaldırma başarısız.', 'error');
+      lastFailedUninstall = {
+        program: target,
+        message: err?.message || 'Zorla kaldırma başarısız.',
+        errorKind: null,
+        restorePointNote: '',
+        offerRefreshOnly: true,
+      };
     } finally {
+      removingProgramIds.delete(target.id);
       isRetryingForce = false;
       if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
     }
@@ -954,37 +1264,80 @@ export function renderPrograms(container, options = {}) {
     if (isForceRemovingBroken || isBulkRemoving) return;
     const broken = (snapshot?.desktop || []).filter((p) => p.isBroken);
     if (broken.length === 0) {
-      showToast('Bozuk kaldırıcılı program bulunamadı.');
+      lastBulkSummary = {
+        kind: 'info',
+        title: 'Bozuk kaldırıcılı program bulunamadı',
+        detail: '',
+        succeededTarget: null,
+      };
+      renderPrograms(getLiveProgramsContainer(container));
       return;
     }
-    const ok = window.confirm(
-      `${broken.length} bozuk (hayalet) kayıt girdisi .reg yedeği alınarak temizlenecek ve kurulum klasörleri Çöp Kutusu'na taşınacak.\n\nDevam etmek istiyor musunuz?`,
-    );
+    const ok = await askInlineDecision({
+      title: `${broken.length} bozuk kayıt girdisini temizle`,
+      detail: 'Kayıt girdileri yedeklenip temizlenecek ve kurulum klasörleri Geri Dönüşüm Kutusu’na taşınacak.',
+      riskNote: '',
+      confirmLabel: `${broken.length} bozuk kaydı temizle`,
+    });
     if (!ok) return;
     isForceRemovingBroken = true;
     if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
     try {
-      showToast(`${broken.length} bozuk kayıt temizleniyor...`);
-      const res = await api.multiUninstallPrograms(broken);
-      if (res?.restorePointCreated === false) {
-        showToast(res.restorePointMessage || 'Sistem geri yükleme noktası oluşturulamadı.', 'info');
-      }
-      snapshot = await api.getPrograms({ refresh: true });
+      const res = await api.multiUninstallPrograms(broken, {
+        operationId: generateOperationId('multi'),
+      });
+      const rpNote = res?.restorePointCreated === false
+        ? (res.restorePointMessage || 'Sistem geri yükleme noktası oluşturulamadı.')
+        : '';
+      const summary = summarizeBulkResultsMap(
+        classifyBulkUninstallOutcomes(broken, res?.outcomes || []),
+      );
       selectedIds.clear();
       notifyDataMutated();
-      const outcomes = res?.outcomes || [];
-      const failed = outcomes.filter((o) => o && o.success === false).length;
-      if (failed > 0) {
-        showToast(`${outcomes.length - failed} temizlendi, ${failed} başarısız.`, 'error');
-      } else {
-        lastRemovedProgram = broken[0] || null;
-        showToast(`${outcomes.length} bozuk kayıt temizlendi.`, 'success');
-        if (lastRemovedProgram && isAutoLeftoverScanEnabled()) {
-          openLeftoversModal(lastRemovedProgram);
-        }
+      const parts = [`${summary.succeeded} temizlendi`];
+      if (summary.failed > 0) parts.push(`${summary.failed} başarısız`);
+      if (summary.cancelled > 0) parts.push(`${summary.cancelled} iptal`);
+      if (summary.unknown > 0) parts.push(`${summary.unknown} sonuç alınamadı`);
+      if (rpNote) parts.push(rpNote);
+      lastBulkSummary = {
+        kind: summary.failed > 0 ? 'error' : 'success',
+        title: `${broken.length} bozuk kayıt işlemi tamamlandı`,
+        detail: parts.join(' • '),
+        succeededTarget: summary.firstSuccessTarget,
+      };
+      const refreshOk = await refreshInventorySafe();
+      const firstStillInstalled = refreshOk && summary.firstSuccessTarget
+        ? isTargetInSnapshot(snapshot, summary.firstSuccessTarget, 'desktop')
+        : null;
+      if (lastBulkSummary) {
+        lastBulkSummary.tab = 'desktop';
+        lastBulkSummary.inventoryUnconfirmed = !refreshOk;
+        lastBulkSummary.stillInstalled = firstStillInstalled === true;
+        lastBulkSummary.offerRefreshOnly = !refreshOk || firstStillInstalled === true;
+      }
+      if (
+        summary.firstSuccessTarget
+        && summary.failed === 0
+        && summary.unknown === 0
+        && shouldAutoOpenLeftovers({
+          outcome: { success: true, requiresReboot: summary.anyReboot },
+          refreshOk,
+          stillInstalled: firstStillInstalled,
+          autoScanEnabled: isAutoLeftoverScanEnabled(),
+          manualRequested: false,
+          isViewActive: state.activeView === 'programs',
+          modalOpen: isModalOpen(),
+        })
+      ) {
+        openLeftoversModal(summary.firstSuccessTarget);
       }
     } catch (err) {
-      showToast(err.message || 'İşlem başarısız.', 'error');
+      lastBulkSummary = {
+        kind: 'error',
+        title: 'Bozuk kayıt temizliği tamamlanamadı',
+        detail: err?.message || '',
+        succeededTarget: null,
+      };
     } finally {
       isForceRemovingBroken = false;
       if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
@@ -998,19 +1351,20 @@ export function renderPrograms(container, options = {}) {
     const listNow = getCurrentList().filter((p) => selectedIds.has(p.id));
     if (listNow.length === 0) return;
     const estBytes = listNow.reduce((acc, p) => acc + getEffectiveSize(p), 0);
-    const ok = window.confirm(
-      `${listNow.length} seçili öğe (${formatBytes(estBytes)}) sırayla kaldırılacak.\n\nDevam etmek istiyor musunuz?`,
-    );
+    const ok = await askInlineDecision({
+      title: `${listNow.length} öğeyi kaldır (${formatBytes(estBytes)})`,
+      detail: 'Seçili öğeler sırayla kaldırılacak.',
+      riskNote: '',
+      confirmLabel: `${listNow.length} öğeyi kaldır`,
+    });
     if (!ok) return;
     isBulkRemoving = true;
     if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));
     try {
-      showToast(`${listNow.length} öğe kaldırılıyor...`);
-      let failed = 0;
-      let cancelledCount = 0;
-      let succeededTarget = null;
-      let anyReboot = false;
+      let resultsMap;
+      let rpNote = '';
       if (tabAtStart === 'extensions') {
+        const extOutcomes = [];
         for (const ext of listNow) {
           let out = await api.removeExtension({
             path: ext.path,
@@ -1020,7 +1374,12 @@ export function renderPrograms(container, options = {}) {
             closeBrowser: false,
           });
           if (out?.browserRunning) {
-            const confirmClose = window.confirm(`${out.message}\n\n${ext.browser} kapatılıp kaldırmaya devam edilsin mi?`);
+            const confirmClose = await askInlineDecision({
+              title: `${ext.name} • ${ext.browser} çalışıyor`,
+              detail: out.message || `${ext.browser} kapatılmadan uzantı kaldırılamaz.`,
+              riskNote: 'Tarayıcı kapatıldığında kaydedilmemiş değişiklikler kaybolabilir.',
+              confirmLabel: `${ext.browser} kapat ve kaldır`,
+            });
             if (confirmClose) {
               out = await api.removeExtension({
                 path: ext.path,
@@ -1029,68 +1388,51 @@ export function renderPrograms(container, options = {}) {
                 managedByPolicy: Boolean(ext.managedByPolicy),
                 closeBrowser: true,
               });
+            } else {
+              out = { success: false, errorKind: 'cancelled', message: 'Kullanıcı tarafından vazgeçildi.' };
             }
           }
-          if (out && out.success === false) {
-            failed += 1;
-          } else if (!succeededTarget) {
-            succeededTarget = {
-              id: ext.id,
-              name: ext.name,
-              publisher: ext.browser || '',
-              installLocation: ext.path || '',
-              uninstallString: '',
-              kind: 'extension',
-              browser: ext.browser || '',
-              profile: ext.profile || '',
-            };
-          }
+          extOutcomes.push(out);
         }
+        resultsMap = classifyBulkUninstallOutcomes(listNow, extOutcomes);
       } else {
         const askRunning = state.settings?.checkRunningProcesses !== false;
-        const res = await api.multiUninstallPrograms(listNow, { closeRunning: !askRunning });
-        if (res?.restorePointCreated === false) {
-          showToast(res.restorePointMessage || 'Sistem geri yükleme noktası oluşturulamadı.', 'info');
-        }
-        const outcomes = res?.outcomes || [];
-        const activeBlocked = [];
-        for (let i = 0; i < outcomes.length; i++) {
-          const o = outcomes[i];
-          if (o?.requiresReboot) anyReboot = true;
-          if (o?.errorKind === 'active_processes' && listNow[i]) {
-            activeBlocked.push(listNow[i]);
-          } else if (o?.errorKind === 'cancelled') {
-            cancelledCount += 1;
-          } else if (o && o.success === false) {
-            failed += 1;
-          } else if (o && o.success !== false && !o.requiresReboot && !succeededTarget && listNow[i]) {
-            succeededTarget = listNow[i];
-          }
-        }
-        if (activeBlocked.length > 0) {
-          const names = activeBlocked.slice(0, 4).map((p) => p.name).join(', ');
-          const confirmClose = window.confirm(`${names} için çalışan süreçler tespit edildi.\n\nSüreçler kapatılıp kaldırmaya devam edilsin mi?`);
+        const res = await api.multiUninstallPrograms(listNow, {
+          closeRunning: !askRunning,
+          operationId: generateOperationId('multi'),
+        });
+        rpNote = res?.restorePointCreated === false
+          ? (res.restorePointMessage || 'Sistem geri yükleme noktası oluşturulamadı.')
+          : '';
+        resultsMap = classifyBulkUninstallOutcomes(listNow, res?.outcomes || []);
+        const initialSummary = summarizeBulkResultsMap(resultsMap);
+
+        if (initialSummary.activeBlocked.length > 0) {
+          const blocked = initialSummary.activeBlocked;
+          const names = blocked.slice(0, 4).map((p) => p.name).join(', ');
+          const confirmClose = await askInlineDecision({
+            title: `${blocked.length} öğede çalışan süreç tespit edildi`,
+            detail: names,
+            riskNote: 'Süreçler kapatıldığında kaydedilmemiş değişiklikler kaybolabilir.',
+            confirmLabel: `${blocked.length} öğenin süreçlerini kapat ve kaldır`,
+          });
           if (confirmClose) {
-            const retryRes = await api.multiUninstallPrograms(activeBlocked, { closeRunning: true });
-            const retryOutcomes = retryRes?.outcomes || [];
-            for (let i = 0; i < retryOutcomes.length; i++) {
-              const o = retryOutcomes[i];
-              if (o?.requiresReboot) anyReboot = true;
-              if (o?.errorKind === 'cancelled') cancelledCount += 1;
-              else if (o && o.success === false) failed += 1;
-              else if (o && o.success !== false && !o.requiresReboot && !succeededTarget && activeBlocked[i]) {
-                succeededTarget = activeBlocked[i];
-              }
-            }
+            const retryRes = await api.multiUninstallPrograms(blocked, {
+              closeRunning: true,
+              operationId: generateOperationId('multi'),
+            });
+            resultsMap = mergeBulkUninstallResults(resultsMap, blocked, retryRes?.outcomes || []);
           } else {
-            cancelledCount += activeBlocked.length;
+            const cancelledRetry = blocked.map(() => ({ success: false, errorKind: 'cancelled' }));
+            resultsMap = mergeBulkUninstallResults(resultsMap, blocked, cancelledRetry);
           }
         }
       }
+
+      const finalSummary = summarizeBulkResultsMap(resultsMap);
       selectedIds.clear();
-      snapshot = await api.getPrograms({ refresh: true });
       notifyDataMutated();
-      if (anyReboot) {
+      if (finalSummary.anyReboot) {
         try {
           const pendingRes = await api.listPendingScans();
           state.pendingScans = Array.isArray(pendingRes?.items) ? pendingRes.items : state.pendingScans;
@@ -1098,24 +1440,53 @@ export function renderPrograms(container, options = {}) {
           emit('pending');
         } catch (_) {}
       }
-      if (succeededTarget) lastRemovedProgram = succeededTarget;
-      const okCount = listNow.length - failed - cancelledCount;
-      if (failed > 0 && okCount > 0) {
-        showToast(`${okCount} öğe kaldırıldı, ${failed} öğe başarısız.`, 'info');
-      } else if (failed > 0) {
-        showToast(`${failed} öğe kaldırılamadı.`, 'error');
-      } else if (cancelledCount > 0 && okCount === 0) {
-        showToast(`${cancelledCount} kaldırma işlemi iptal edildi.`, 'info');
-      } else if (cancelledCount > 0) {
-        showToast(`${okCount} öğe kaldırıldı, ${cancelledCount} iptal edildi.`, 'info');
-      } else {
-        showToast(`${listNow.length} öğe kaldırıldı.`, 'success');
+
+      const detailParts = [`${finalSummary.succeeded} kaldırıldı`];
+      if (finalSummary.failed > 0) detailParts.push(`${finalSummary.failed} başarısız`);
+      if (finalSummary.cancelled > 0) detailParts.push(`${finalSummary.cancelled} iptal`);
+      if (finalSummary.unknown > 0) detailParts.push(`${finalSummary.unknown} sonuç alınamadı`);
+      if (rpNote) detailParts.push(rpNote);
+
+      lastBulkSummary = {
+        kind: finalSummary.failed > 0 ? 'error' : (finalSummary.unknown > 0 ? 'warning' : 'success'),
+        title: `${listNow.length} öğelik toplu işlem tamamlandı`,
+        detail: detailParts.join(' • '),
+        succeededTarget: finalSummary.firstSuccessTarget,
+      };
+
+      const refreshOk = await refreshInventorySafe();
+      const firstStillInstalled = refreshOk && finalSummary.firstSuccessTarget
+        ? isTargetInSnapshot(snapshot, finalSummary.firstSuccessTarget, tabAtStart)
+        : null;
+      if (lastBulkSummary) {
+        lastBulkSummary.tab = tabAtStart;
+        lastBulkSummary.inventoryUnconfirmed = !refreshOk;
+        lastBulkSummary.stillInstalled = firstStillInstalled === true;
+        lastBulkSummary.offerRefreshOnly = !refreshOk || firstStillInstalled === true;
       }
-      if (succeededTarget && isAutoLeftoverScanEnabled()) {
-        openLeftoversModal(succeededTarget);
+      if (
+        finalSummary.firstSuccessTarget
+        && finalSummary.failed === 0
+        && finalSummary.unknown === 0
+        && shouldAutoOpenLeftovers({
+          outcome: { success: true, requiresReboot: finalSummary.anyReboot },
+          refreshOk,
+          stillInstalled: firstStillInstalled,
+          autoScanEnabled: isAutoLeftoverScanEnabled(),
+          manualRequested: false,
+          isViewActive: state.activeView === 'programs',
+          modalOpen: isModalOpen(),
+        })
+      ) {
+        openLeftoversModal(finalSummary.firstSuccessTarget);
       }
     } catch (err) {
-      showToast(err.message || 'Kaldırma başarısız.', 'error');
+      lastBulkSummary = {
+        kind: 'error',
+        title: 'Toplu kaldırma tamamlanamadı',
+        detail: err?.message || '',
+        succeededTarget: null,
+      };
     } finally {
       isBulkRemoving = false;
       if (state.activeView === 'programs') renderPrograms(getLiveProgramsContainer(container));

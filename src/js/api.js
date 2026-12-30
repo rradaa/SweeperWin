@@ -1,4 +1,5 @@
 // Pure JS API client routed through Tauri IPC (`FETCH_BRIDGE_JS` in `main.rs`)
+import { generateOperationId } from './operationModel.js';
 
 async function requestJson(url, init = {}) {
   const res = await fetch(url, {
@@ -54,21 +55,34 @@ export const api = {
   uninstallProgram: (program, options = {}) =>
     requestJson('/api/programs/uninstall', {
       method: 'POST',
-      body: JSON.stringify({ program, closeRunning: Boolean(options.closeRunning) }),
+      body: JSON.stringify({
+        program,
+        closeRunning: Boolean(options.closeRunning),
+        operationId: options.operationId || generateOperationId('uninst'),
+      }),
     }),
   forceUninstallProgram: (program, options = {}) =>
     requestJson('/api/programs/force-uninstall', {
       method: 'POST',
-      body: JSON.stringify({ program, closeRunning: Boolean(options.closeRunning) }),
+      body: JSON.stringify({
+        program,
+        closeRunning: Boolean(options.closeRunning),
+        operationId: options.operationId || generateOperationId('force'),
+      }),
     }),
-  cancelUninstall: () =>
+  cancelUninstall: (operationId) =>
     requestJson('/api/programs/uninstall/cancel', {
       method: 'POST',
+      body: JSON.stringify({ operationId: String(operationId || '').trim() }),
     }),
   multiUninstallPrograms: (programs, options = {}) =>
     requestJson('/api/programs/multi-uninstall', {
       method: 'POST',
-      body: JSON.stringify({ programs, closeRunning: Boolean(options.closeRunning) }),
+      body: JSON.stringify({
+        programs,
+        closeRunning: Boolean(options.closeRunning),
+        operationId: options.operationId || generateOperationId('multi'),
+      }),
     }),
   removeExtension: (payload) =>
     requestJson('/api/programs/extensions/remove', {

@@ -3,14 +3,14 @@
 //! Replaces the embedded localhost HTTP server completely: zero TCP listeners,
 //! zero open ports, and zero changes required to the existing HTML/CSS/React UI.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use sweeper_core::{has_active_critical_ops as core_has_active_critical_ops, CriticalOpGuard};
 
-static ACTIVE_UNINSTALL_CANCELS: OnceLock<std::sync::Mutex<Vec<Arc<AtomicBool>>>> =
+static ACTIVE_UNINSTALL_CANCELS: OnceLock<std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>> =
     OnceLock::new();
 type ToolScanSlot = (u64, Arc<AtomicBool>);
 static TOOL_SCAN_GEN: AtomicU64 = AtomicU64::new(0);
@@ -19,8 +19,8 @@ static ACTIVE_TOOL_SCAN_CANCELS: OnceLock<std::sync::Mutex<Vec<ToolScanSlot>>> =
 static ACTIVE_HUNTER_PICKER_CANCEL: OnceLock<std::sync::Mutex<Option<Arc<AtomicBool>>>> =
     OnceLock::new();
 
-fn uninstall_cancel_slots() -> &'static std::sync::Mutex<Vec<Arc<AtomicBool>>> {
-    ACTIVE_UNINSTALL_CANCELS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+fn uninstall_cancel_slots() -> &'static std::sync::Mutex<HashMap<String, Arc<AtomicBool>>> {
+    ACTIVE_UNINSTALL_CANCELS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
 fn tool_scan_cancel_slots() -> &'static std::sync::Mutex<Vec<ToolScanSlot>> {
@@ -107,7 +107,7 @@ fn cancel_active_tool_scans() -> usize {
 /// Signals cancellation for all active uninstalls, tool scans, and Hunter Mode pickers.
 pub fn cancel_all_active_operations() {
     if let Ok(guard) = uninstall_cancel_slots().lock() {
-        for flag in guard.iter() {
+        for flag in guard.values() {
             flag.store(true, Ordering::SeqCst);
         }
     }
@@ -115,23 +115,41 @@ pub fn cancel_all_active_operations() {
     cancel_active_hunter_picker();
 }
 
+fn cancel_uninstall_by_id(operation_id: &str) -> bool {
+    if let Ok(guard) = uninstall_cancel_slots().lock() {
+        if let Some(flag) = guard.get(operation_id) {
+            flag.store(true, Ordering::SeqCst);
+            return true;
+        }
+    }
+    false
+}
+
 struct UninstallCancelGuard {
+    operation_id: String,
     flag: Arc<AtomicBool>,
 }
 
 impl UninstallCancelGuard {
-    fn register(flag: Arc<AtomicBool>) -> Self {
-        if let Ok(mut guard) = uninstall_cancel_slots().lock() {
-            guard.push(Arc::clone(&flag));
+    fn register(operation_id: String, flag: Arc<AtomicBool>) -> Result<Self, ()> {
+        let mut guard = uninstall_cancel_slots().lock().map_err(|_| ())?;
+        if guard.contains_key(&operation_id) {
+            return Err(());
         }
-        Self { flag }
+        guard.insert(operation_id.clone(), Arc::clone(&flag));
+        Ok(Self { operation_id, flag })
     }
 }
 
 impl Drop for UninstallCancelGuard {
     fn drop(&mut self) {
         if let Ok(mut guard) = uninstall_cancel_slots().lock() {
-            guard.retain(|f| !Arc::ptr_eq(f, &self.flag));
+            let matches = guard
+                .get(&self.operation_id)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &self.flag));
+            if matches {
+                guard.remove(&self.operation_id);
+            }
         }
     }
 }
@@ -216,6 +234,13 @@ impl IpcResponse {
         Self {
             status,
             body: json!({ "error": message.into() }),
+        }
+    }
+
+    fn err_with_code(status: u16, code: &str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: json!({ "error": message.into(), "code": code }),
         }
     }
 }
@@ -370,7 +395,7 @@ pub async fn dispatch_api(
         ("GET", "/api/programs") => programs_get(get_query_param(path, "refresh") == Some("1")).await,
         ("POST", "/api/programs/uninstall") => programs_uninstall(&payload, "standard").await,
         ("POST", "/api/programs/force-uninstall") => programs_uninstall(&payload, "force").await,
-        ("POST", "/api/programs/uninstall/cancel") => programs_uninstall_cancel().await,
+        ("POST", "/api/programs/uninstall/cancel") => programs_uninstall_cancel(&payload).await,
         ("POST", "/api/programs/multi-uninstall") => programs_multi_uninstall(&payload).await,
         ("POST", "/api/programs/traced") => programs_traced_add(&payload).await,
         ("DELETE", "/api/programs/traced") => programs_traced_remove(&payload).await,
@@ -694,8 +719,9 @@ async fn clean(backend: &AppBackend, payload: &Value) -> IpcResponse {
     }
     let cleanup_lock = backend.daemon.cleanup_lock();
     let Ok(_cleanup_guard) = cleanup_lock.try_lock() else {
-        return IpcResponse::err(
+        return IpcResponse::err_with_code(
             409,
+            "cleanup_busy",
             "Arka plan temizliği şu anda çalışıyor. Lütfen tamamlanmasını bekleyin.",
         );
     };
@@ -768,24 +794,34 @@ async fn clean(backend: &AppBackend, payload: &Value) -> IpcResponse {
         shred_algorithm: None,
     };
 
+    let mut warnings: Vec<&'static str> = Vec::new();
     let reports = match backend.store.append_report(report.clone()).await {
-        Ok(r) => r,
-        Err(e) => return IpcResponse::err(500, e.to_string()),
+        Ok(r) => Some(r),
+        Err(_) => {
+            warnings.push("report_save_failed");
+            None
+        }
     };
 
-    match backend
+    let (scan_result, background_scan) = match backend
         .daemon
         .refresh_and_persist_scan_snapshot(ScanMode::Manual)
         .await
     {
-        Ok((scan_result, background_scan)) => IpcResponse::ok(json!({
-            "report": report,
-            "reports": reports,
-            "scanResult": scan_result,
-            "backgroundScan": background_scan,
-        })),
-        Err(e) => IpcResponse::err(500, e.to_string()),
-    }
+        Ok((sr, bg)) => (Some(sr), Some(bg)),
+        Err(_) => {
+            warnings.push("scan_refresh_failed");
+            (None, None)
+        }
+    };
+
+    IpcResponse::ok(json!({
+        "report": report,
+        "reports": reports,
+        "scanResult": scan_result,
+        "backgroundScan": background_scan,
+        "warnings": warnings,
+    }))
 }
 
 async fn background_config(backend: &AppBackend, payload: &Value) -> IpcResponse {
@@ -904,8 +940,9 @@ async fn shred_execute(backend: &AppBackend, payload: &Value) -> IpcResponse {
     }
     let cleanup_lock = backend.daemon.cleanup_lock();
     let Ok(_cleanup_guard) = cleanup_lock.try_lock() else {
-        return IpcResponse::err(
+        return IpcResponse::err_with_code(
             409,
+            "cleanup_busy",
             "Arka plan temizliği şu anda çalışıyor. Lütfen tamamlanmasını bekleyin.",
         );
     };
@@ -1586,11 +1623,38 @@ async fn programs_get(force_refresh: bool) -> IpcResponse {
     to_value(snap)
 }
 
+fn parse_operation_id(payload: &Value) -> Result<String, IpcResponse> {
+    match payload.get("operationId") {
+        None | Some(Value::Null) => Ok(random_id("uninst")),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.len() > 128 {
+                Err(IpcResponse::err(400, "Geçerli bir işlem kimliği (operationId) gerekli."))
+            } else {
+                Ok(trimmed.to_string())
+            }
+        }
+        Some(_) => Err(IpcResponse::err(400, "Geçerli bir işlem kimliği (operationId) gerekli.")),
+    }
+}
+
 async fn programs_uninstall(payload: &Value, mode: &str) -> IpcResponse {
+    let operation_id = match parse_operation_id(payload) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     let Ok(program) = serde_json::from_value::<sw_programs::InstalledProgram>(
         payload.get("program").cloned().unwrap_or(Value::Null),
     ) else {
         return IpcResponse::err(400, "Geçersiz program bilgisi.");
+    };
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let Ok(_cancel_guard) = UninstallCancelGuard::register(operation_id, Arc::clone(&cancel_flag)) else {
+        return IpcResponse::err_with_code(
+            409,
+            "operation_busy",
+            "Bu işlem kimliği zaten aktif.",
+        );
     };
     let _op_guard = CriticalOpGuard::enter();
     let close_running = payload
@@ -1603,8 +1667,6 @@ async fn programs_uninstall(payload: &Value, mode: &str) -> IpcResponse {
     } else {
         None
     };
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    let _cancel_guard = UninstallCancelGuard::register(Arc::clone(&cancel_flag));
     let outcome = sw_programs::uninstall_program_cancellable_opts(
         &program,
         mode,
@@ -1625,28 +1687,40 @@ async fn programs_uninstall(payload: &Value, mode: &str) -> IpcResponse {
     IpcResponse::ok(val)
 }
 
-async fn programs_uninstall_cancel() -> IpcResponse {
-    let mut cancelled = false;
-    if let Ok(guard) = uninstall_cancel_slots().lock() {
-        for flag in guard.iter() {
-            flag.store(true, Ordering::SeqCst);
-            cancelled = true;
-        }
-    }
+async fn programs_uninstall_cancel(payload: &Value) -> IpcResponse {
+    let Some(operation_id) = payload
+        .get("operationId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+    else {
+        return IpcResponse::err(400, "Geçerli bir işlem kimliği (operationId) gerekli.");
+    };
+    let cancelled = cancel_uninstall_by_id(operation_id);
     IpcResponse::ok(json!({ "ok": true, "cancelled": cancelled }))
 }
 
 async fn programs_multi_uninstall(payload: &Value) -> IpcResponse {
+    let operation_id = match parse_operation_id(payload) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     let Some(arr) = payload.get("programs").and_then(Value::as_array) else {
         return IpcResponse::err(400, "Program listesi eksik.");
+    };
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let Ok(_cancel_guard) = UninstallCancelGuard::register(operation_id, Arc::clone(&cancel_flag)) else {
+        return IpcResponse::err_with_code(
+            409,
+            "operation_busy",
+            "Bu işlem kimliği zaten aktif.",
+        );
     };
     let _op_guard = CriticalOpGuard::enter();
     let close_running = payload
         .get("closeRunning")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    let _cancel_guard = UninstallCancelGuard::register(Arc::clone(&cancel_flag));
     let app_settings = sw_settings::load_settings().await;
     let rp_outcome = if app_settings.pre_uninstall_restore_point && !arr.is_empty() {
         Some(sw_backup::create_system_restore_point_detailed("SweeperWin Toplu Kaldırma").await)
@@ -1792,6 +1866,164 @@ enum LeftoverSelectError {
     Expired,
     InvalidSelection,
     NonSelectable,
+    UnsupportedFileMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftoverPageError {
+    Expired,
+    InvalidCursor,
+}
+
+struct LeftoverScanIndex {
+    registry_indices: Vec<usize>,
+    first_page_indices: Vec<usize>,
+}
+
+fn index_leftover_items(
+    items: &[sw_leftovers::LeftoverItem],
+    page_size: usize,
+) -> LeftoverScanIndex {
+    let mut registry_indices = Vec::new();
+    let mut first_page_indices = Vec::with_capacity(items.len().min(page_size.saturating_add(64)));
+    for (idx, item) in items.iter().enumerate() {
+        if item.category == sw_leftovers::LeftoverCategory::Registry {
+            if registry_indices.len() < page_size {
+                first_page_indices.push(idx);
+            }
+            registry_indices.push(idx);
+        } else {
+            first_page_indices.push(idx);
+        }
+    }
+    LeftoverScanIndex {
+        registry_indices,
+        first_page_indices,
+    }
+}
+
+struct FirstPageItemRefs<'a> {
+    items: Vec<&'a sw_leftovers::LeftoverItem>,
+    #[cfg(test)]
+    serialized_count: Option<&'a AtomicUsize>,
+}
+
+impl serde::Serialize for FirstPageItemRefs<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.items.len()))?;
+        for item in &self.items {
+            #[cfg(test)]
+            if let Some(counter) = self.serialized_count {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            seq.serialize_element(item)?;
+        }
+        seq.end()
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LeftoverScanResponseRef<'a> {
+    issues: &'a [String],
+    coverage: &'a [sw_leftovers::ProviderResult],
+    registry_coverage: &'a [sw_leftovers::registry::RegistryCoverage],
+    registry_total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registry_next_cursor: Option<&'a str>,
+    program_name: &'a str,
+    level: sw_leftovers::LeftoverScanLevel,
+    items: FirstPageItemRefs<'a>,
+    total_bytes: u64,
+    duration_ms: u64,
+    protected_publishers: &'a [String],
+    scan_id: &'a str,
+    expires_in_sec: u64,
+    file_capabilities: sw_leftovers::LeftoverFileCapabilities,
+}
+
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+
+fn prepare_leftover_scan_response(
+    scan_id: String,
+    request: sw_leftovers::LeftoverScanRequest,
+    report: sw_leftovers::LeftoverScanReport,
+    page_size: usize,
+    #[cfg(test)] serialized_counter: Option<&AtomicUsize>,
+) -> Result<(Value, LeftoverPreview), String> {
+    let sw_leftovers::LeftoverScanReport {
+        issues,
+        coverage,
+        registry_coverage,
+        program_name,
+        level,
+        items,
+        total_bytes,
+        duration_ms,
+        protected_publishers,
+        registry_plan,
+        ..
+    } = report;
+
+    let index = index_leftover_items(&items, page_size);
+    let registry_total = index.registry_indices.len();
+    let next_cursor = (registry_total > page_size).then(|| page_size.to_string());
+    let mut first_page_refs = Vec::with_capacity(index.first_page_indices.len());
+    for idx in index.first_page_indices {
+        if let Some(item) = items.get(idx) {
+            first_page_refs.push(item);
+        }
+    }
+
+    let response = LeftoverScanResponseRef {
+        issues: &issues,
+        coverage: &coverage,
+        registry_coverage: &registry_coverage,
+        registry_total,
+        registry_next_cursor: next_cursor.as_deref(),
+        program_name: &program_name,
+        level,
+        items: FirstPageItemRefs {
+            items: first_page_refs,
+            #[cfg(test)]
+            serialized_count: serialized_counter,
+        },
+        total_bytes,
+        duration_ms,
+        protected_publishers: &protected_publishers,
+        scan_id: &scan_id,
+        expires_in_sec: LEFTOVER_PREVIEW_TTL_SECS,
+        file_capabilities: sw_leftovers::leftover_file_capabilities(),
+    };
+
+    let value = serde_json::to_value(&response)
+        .map_err(|e| format!("Kalıntı tarama yanıtı serileştirilemedi: {e}"))?;
+
+    let preview = LeftoverPreview {
+        scan_id,
+        created: std::time::Instant::now(),
+        request,
+        items,
+        registry_indices: index.registry_indices,
+        registry_plan,
+    };
+
+    Ok((value, preview))
+}
+
+fn parse_leftover_page_cursor(val: Option<&Value>) -> Result<usize, &'static str> {
+    match val {
+        None | Some(Value::Null) => Ok(0),
+        Some(Value::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse::<usize>().map_err(|_| "Geçersiz sayfa imleci.")
+        }
+        _ => Err("Geçersiz sayfa imleci."),
+    }
 }
 
 struct LeftoverPreview {
@@ -1799,6 +2031,7 @@ struct LeftoverPreview {
     created: std::time::Instant,
     request: sw_leftovers::LeftoverScanRequest,
     items: Vec<sw_leftovers::LeftoverItem>,
+    registry_indices: Vec<usize>,
     registry_plan: Option<sw_leftovers::registry::RegistryPlan>,
 }
 
@@ -1811,6 +2044,33 @@ struct LeftoverSelection {
 }
 
 impl LeftoverPreview {
+    fn page_registry(
+        &self,
+        cursor: usize,
+        page_size: usize,
+    ) -> Result<(Vec<sw_leftovers::LeftoverItem>, Option<String>, usize), LeftoverPageError> {
+        if self.created.elapsed() >= std::time::Duration::from_secs(LEFTOVER_PREVIEW_TTL_SECS) {
+            return Err(LeftoverPageError::Expired);
+        }
+        let total = self.registry_indices.len();
+        if cursor > total {
+            return Err(LeftoverPageError::InvalidCursor);
+        }
+        let end = cursor.saturating_add(page_size).min(total);
+        let slice = self
+            .registry_indices
+            .get(cursor..end)
+            .ok_or(LeftoverPageError::InvalidCursor)?;
+        let mut page = Vec::with_capacity(slice.len());
+        for &idx in slice {
+            if let Some(item) = self.items.get(idx) {
+                page.push(item.clone());
+            }
+        }
+        let next_cursor = (end < total).then(|| end.to_string());
+        Ok((page, next_cursor, total))
+    }
+
     fn select(
         &self,
         selection: LeftoverSelection,
@@ -1867,6 +2127,13 @@ impl LeftoverPreview {
                     }
                 }
             }
+        }
+        if items
+            .iter()
+            .any(|i| sw_leftovers::is_file_leftover_category(i.category))
+            && !sw_leftovers::is_file_delete_mode_supported(selection.delete_mode)
+        {
+            return Err(LeftoverSelectError::UnsupportedFileMode);
         }
         Ok(sw_leftovers::LeftoverCleanRequest {
             program_name: self.request.program_name.clone(),
@@ -1972,36 +2239,43 @@ async fn leftover_progress(payload: &Value, cancel: bool) -> IpcResponse {
 const REGISTRY_PAGE_SIZE: usize = 200;
 
 async fn programs_leftovers_page(payload: &Value) -> IpcResponse {
-    let Some(scan_id) = payload.get("scanId").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+    let Some(scan_id) = payload
+        .get("scanId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
         return IpcResponse::err(400, "scanId gerekli.");
     };
-    let cursor = payload
-        .get("cursor")
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(0);
-    let previews = LEFTOVER_PREVIEWS.lock().await;
-    let Some(preview) = previews.iter().find(|p| p.scan_id == scan_id) else {
-        return IpcResponse::err(409, "Tarama kaydı bulunamadı veya süresi doldu.");
+    let cursor = match parse_leftover_page_cursor(payload.get("cursor")) {
+        Ok(c) => c,
+        Err(msg) => return IpcResponse::err(400, msg),
     };
-    if preview.created.elapsed().as_secs() >= LEFTOVER_PREVIEW_TTL_SECS {
-        return IpcResponse::err(409, "Tarama süresi doldu.");
+    let page_result = {
+        let mut previews = LEFTOVER_PREVIEWS.lock().await;
+        let Some(index) = previews.iter().position(|p| p.scan_id == scan_id) else {
+            return IpcResponse::err_with_code(
+                409,
+                "scan_not_found",
+                "Tarama kaydı bulunamadı veya daha önce kullanıldı. Yeniden tarayın.",
+            );
+        };
+        let res = previews[index].page_registry(cursor, REGISTRY_PAGE_SIZE);
+        if matches!(res, Err(LeftoverPageError::Expired)) {
+            previews.remove(index);
+        }
+        res
+    };
+    match page_result {
+        Ok((page, next_cursor, total)) => IpcResponse::ok(json!({
+            "items": page,
+            "registryNextCursor": next_cursor,
+            "registryTotal": total,
+        })),
+        Err(LeftoverPageError::Expired) => {
+            IpcResponse::err_with_code(409, "scan_expired", "Tarama süresi doldu. Yeniden tarayın.")
+        }
+        Err(LeftoverPageError::InvalidCursor) => IpcResponse::err(400, "Geçersiz sayfa imleci."),
     }
-    let reg_items: Vec<&sw_leftovers::LeftoverItem> = preview
-        .items
-        .iter()
-        .filter(|i| i.category == sw_leftovers::LeftoverCategory::Registry)
-        .collect();
-    if cursor > reg_items.len() {
-        return IpcResponse::err(400, "Geçersiz sayfa imleci.");
-    }
-    let end = (cursor + REGISTRY_PAGE_SIZE).min(reg_items.len());
-    let page: Vec<sw_leftovers::LeftoverItem> = reg_items[cursor..end].iter().map(|i| (*i).clone()).collect();
-    let next_cursor = (end < reg_items.len()).then(|| end.to_string());
-    IpcResponse::ok(json!({
-        "items": page,
-        "registryNextCursor": next_cursor,
-    }))
 }
 
 async fn programs_leftovers_scan(payload: &Value) -> IpcResponse {
@@ -2035,40 +2309,29 @@ async fn programs_leftovers_scan(payload: &Value) -> IpcResponse {
     rand::thread_rng().fill_bytes(&mut id);
     let scan_id = hex::encode(id);
 
-    // Keep full item list in preview; send all non-registry items + first 200 registry items to UI.
-    let mut reg_seen = 0usize;
-    let mut paged_items = Vec::with_capacity(report.items.len().min(REGISTRY_PAGE_SIZE + 64));
-    for item in &report.items {
-        if item.category == sw_leftovers::LeftoverCategory::Registry {
-            if reg_seen < REGISTRY_PAGE_SIZE {
-                paged_items.push(item.clone());
-            }
-            reg_seen += 1;
-        } else {
-            paged_items.push(item.clone());
-        }
-    }
-    let next_cursor = (reg_seen > REGISTRY_PAGE_SIZE).then(|| REGISTRY_PAGE_SIZE.to_string());
+    let prepared = tokio::task::spawn_blocking(move || {
+        prepare_leftover_scan_response(
+            scan_id,
+            req,
+            report,
+            REGISTRY_PAGE_SIZE,
+            #[cfg(test)]
+            None,
+        )
+    })
+    .await;
 
-    let mut result = json!(report);
-    result["items"] = json!(paged_items);
-    result["registryTotal"] = json!(reg_seen);
-    result["registryNextCursor"] = json!(next_cursor);
-    result["scanId"] = json!(scan_id);
-    result["expiresInSec"] = json!(LEFTOVER_PREVIEW_TTL_SECS);
+    let (result, preview) = match prepared {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(msg)) => return IpcResponse::err(500, msg),
+        Err(e) => return IpcResponse::err(500, format!("Kalıntı yanıtı hazırlanamadı: {e}")),
+    };
+
     let mut previews = LEFTOVER_PREVIEWS.lock().await;
     previews.retain(|p| p.created.elapsed().as_secs() < LEFTOVER_PREVIEW_TTL_SECS);
-    previews.insert(
-        0,
-        LeftoverPreview {
-            scan_id,
-            created: std::time::Instant::now(),
-            request: req,
-            items: report.items,
-            registry_plan: report.registry_plan,
-        },
-    );
+    previews.insert(0, preview);
     previews.truncate(16);
+    drop(previews);
     IpcResponse::ok(result)
 }
 
@@ -2115,6 +2378,16 @@ async fn programs_leftovers_clean(payload: &Value) -> IpcResponse {
                     body: json!({
                         "error": "Seçilen kalıntı öğeleri geçersiz. Yeniden tarayın.",
                         "code": "invalid_selection",
+                    }),
+                };
+            }
+            Err(LeftoverSelectError::UnsupportedFileMode) => {
+                return IpcResponse {
+                    status: 409,
+                    body: json!({
+                        "error": "Geri Dönüşüm Kutusu'na taşıma desteklenmiyor.",
+                        "code": "unsupported_file_mode",
+                        "fileCapabilities": sw_leftovers::leftover_file_capabilities(),
                     }),
                 };
             }
@@ -4877,6 +5150,24 @@ mod tests {
     async fn leftover_selection_uses_one_recent_preview() {
         let _env = TestEnv::enter(Some("false")).await;
         let target = sandbox_root().join("preview-test").join("sample.tmp");
+        let items: Vec<super::sw_leftovers::LeftoverItem> = serde_json::from_value(json!([
+            {
+                "id": "one", "category": "filesystem", "kind": "file",
+                "path": target, "sizeBytes": 1, "score": 50, "confidence": "review",
+                "selectedByDefault": false, "selectable": true, "reason": "test", "matchDetail": ""
+            },
+            {
+                "id": "readonly", "category": "filesystem", "kind": "file",
+                "path": target, "sizeBytes": 1, "score": 50, "confidence": "review",
+                "selectedByDefault": false, "selectable": false, "reason": "test", "matchDetail": ""
+            },
+            {
+                "id": "sys-one", "category": "task", "kind": "scheduled_task",
+                "path": "SweeperWinTestTask_NonExistent", "sizeBytes": 0, "score": 50, "confidence": "review",
+                "selectedByDefault": false, "selectable": true, "reason": "test", "matchDetail": ""
+            }
+        ])).unwrap();
+        let registry_indices = super::index_leftover_items(&items, super::REGISTRY_PAGE_SIZE).registry_indices;
         let mut preview = super::LeftoverPreview {
             scan_id: "scan-test".into(),
             created: std::time::Instant::now(),
@@ -4884,18 +5175,8 @@ mod tests {
                 program_name: "PreviewTest".into(),
                 ..Default::default()
             },
-            items: serde_json::from_value(json!([
-                {
-                    "id": "one", "category": "filesystem", "kind": "file",
-                    "path": target, "sizeBytes": 1, "score": 50, "confidence": "review",
-                    "selectedByDefault": false, "selectable": true, "reason": "test", "matchDetail": ""
-                },
-                {
-                    "id": "readonly", "category": "filesystem", "kind": "file",
-                    "path": target, "sizeBytes": 1, "score": 50, "confidence": "review",
-                    "selectedByDefault": false, "selectable": false, "reason": "test", "matchDetail": ""
-                }
-            ])).unwrap(),
+            items,
+            registry_indices,
             registry_plan: None,
         };
         let selection =
@@ -4916,6 +5197,36 @@ mod tests {
                 Some(super::LeftoverSelectError::NonSelectable)
             );
         }
+        // Unsupported file mode fails closed without consuming the preview.
+        assert_eq!(
+            preview.select(serde_json::from_value(selection.clone()).unwrap()).err(),
+            Some(super::LeftoverSelectError::UnsupportedFileMode)
+        );
+        // System-only selection bypasses file mode check.
+        assert!(preview
+            .select(serde_json::from_value(json!({
+                "scanId": "scan-test",
+                "itemIds": ["sys-one"],
+                "deleteMode": "recycle_bin"
+            })).unwrap())
+            .is_ok());
+        // Unknown deleteMode / unknown extra fields are rejected as 400.
+        let bad_mode = super::programs_leftovers_clean(&json!({
+            "scanId": "scan-test",
+            "itemIds": ["one"],
+            "deleteMode": "shred_now"
+        }))
+        .await;
+        assert_eq!(bad_mode.status, 400);
+        let extra_field = super::programs_leftovers_clean(&json!({
+            "scanId": "scan-test",
+            "itemIds": ["one"],
+            "deleteMode": "permanent",
+            "fileCapabilities": {"supportedModes": ["recycle_bin"]}
+        }))
+        .await;
+        assert_eq!(extra_field.status, 400);
+
         preview.created -= std::time::Duration::from_secs(super::LEFTOVER_PREVIEW_TTL_SECS + 1);
         assert_eq!(
             preview
@@ -4929,6 +5240,7 @@ mod tests {
                 - std::time::Duration::from_secs(super::LEFTOVER_PREVIEW_TTL_SECS + 1),
             request: preview.request.clone(),
             items: preview.items.clone(),
+            registry_indices: preview.registry_indices.clone(),
             registry_plan: None,
         });
         let expired_res = super::programs_leftovers_clean(&json!({
@@ -4948,12 +5260,206 @@ mod tests {
         );
         preview.created = std::time::Instant::now();
         super::LEFTOVER_PREVIEWS.lock().await.push(preview);
-        let result = super::programs_leftovers_clean(&selection).await;
+
+        // Unsupported file mode via IPC returns 409 + fileCapabilities and preserves preview.
+        let unsupported = super::programs_leftovers_clean(&selection).await;
+        assert_eq!(unsupported.status, 409);
+        assert_eq!(unsupported.body["code"], json!("unsupported_file_mode"));
+        assert!(unsupported.body.get("fileCapabilities").is_some());
+        assert!(
+            super::LEFTOVER_PREVIEWS
+                .lock()
+                .await
+                .iter()
+                .any(|p| p.scan_id == "scan-test")
+        );
+
+        // Corrected selection consumes the same preview exactly once.
+        #[cfg(windows)]
+        let valid_selection =
+            json!({"scanId":"scan-test", "itemIds":["one"], "deleteMode":"permanent"});
+        #[cfg(not(windows))]
+        let valid_selection =
+            json!({"scanId":"scan-test", "itemIds":["sys-one"], "deleteMode":"recycle_bin"});
+        let result = super::programs_leftovers_clean(&valid_selection).await;
         assert_eq!(result.status, 200);
-        assert_eq!(result.body["verification"][0]["path"], json!(target));
-        let repeated = super::programs_leftovers_clean(&selection).await;
+        #[cfg(windows)]
+        {
+            assert_eq!(result.body["verification"][0]["itemId"], json!("one"));
+            assert_eq!(result.body["verification"][0]["path"], json!(target));
+        }
+        #[cfg(not(windows))]
+        assert_eq!(result.body["verification"][0]["itemId"], json!("sys-one"));
+        let repeated = super::programs_leftovers_clean(&valid_selection).await;
         assert_eq!(repeated.status, 409);
         assert_eq!(repeated.body["code"], json!("scan_not_found"));
+    }
+
+    #[tokio::test]
+    async fn leftover_pagination_indexes_once_and_bounds_serialization() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cases = [0usize, 1, 199, 200, 201, 10_000];
+        for reg_count in cases {
+            let mut items = Vec::with_capacity(reg_count + 5);
+            let mut non_reg_count = 0usize;
+            for i in 0..reg_count {
+                if i % 2500 == 0 {
+                    items.push(super::sw_leftovers::LeftoverItem {
+                        decision: Default::default(),
+                        id: format!("fs-{non_reg_count}"),
+                        category: super::sw_leftovers::LeftoverCategory::FileSystem,
+                        kind: "file".into(),
+                        path: format!(r"C:\Temp\f-{non_reg_count}.tmp"),
+                        size_bytes: 1,
+                        confidence: super::sw_leftovers::LeftoverConfidence::Review,
+                        score: 50,
+                        selected_by_default: false,
+                        reason: "test".into(),
+                        match_detail: String::new(),
+                        risk_flags: Vec::new(),
+                        registry: None,
+                    });
+                    non_reg_count += 1;
+                }
+                items.push(super::sw_leftovers::LeftoverItem {
+                    decision: Default::default(),
+                    id: format!("reg-{i}"),
+                    category: super::sw_leftovers::LeftoverCategory::Registry,
+                    kind: "registry_value".into(),
+                    path: format!(r"HKCU:\SOFTWARE\Test::Val{i}"),
+                    size_bytes: 0,
+                    confidence: super::sw_leftovers::LeftoverConfidence::Review,
+                    score: 50,
+                    selected_by_default: false,
+                    reason: "test".into(),
+                    match_detail: String::new(),
+                    risk_flags: Vec::new(),
+                    registry: None,
+                });
+            }
+            let report = super::sw_leftovers::LeftoverScanReport {
+                issues: Vec::new(),
+                coverage: Vec::new(),
+                registry_coverage: Vec::new(),
+                registry_total: reg_count,
+                registry_next_cursor: None,
+                program_name: "PageTest".into(),
+                level: super::sw_leftovers::LeftoverScanLevel::Safe,
+                items,
+                total_bytes: non_reg_count as u64,
+                duration_ms: 1,
+                protected_publishers: Vec::new(),
+                registry_plan: None,
+            };
+            let scan_id = format!("page-test-{reg_count}");
+            let counter = AtomicUsize::new(0);
+            let (first_val, preview) = super::prepare_leftover_scan_response(
+                scan_id.clone(),
+                super::sw_leftovers::LeftoverScanRequest {
+                    program_name: "PageTest".into(),
+                    ..Default::default()
+                },
+                report,
+                super::REGISTRY_PAGE_SIZE,
+                Some(&counter),
+            )
+            .unwrap();
+            let expected_first = non_reg_count + reg_count.min(super::REGISTRY_PAGE_SIZE);
+            assert_eq!(counter.load(Ordering::Relaxed), expected_first);
+            assert_eq!(first_val["registryTotal"], json!(reg_count));
+            assert!(first_val.get("fileCapabilities").is_some());
+
+            let mut collected_reg_ids = Vec::new();
+            for it in first_val["items"].as_array().unwrap() {
+                if it["category"] == "registry" {
+                    collected_reg_ids.push(it["id"].as_str().unwrap().to_string());
+                }
+            }
+            let mut next_cursor = first_val["registryNextCursor"]
+                .as_str()
+                .map(str::to_string);
+            super::LEFTOVER_PREVIEWS.lock().await.insert(0, preview);
+            while let Some(cur) = next_cursor.take() {
+                let page = super::programs_leftovers_page(&json!({
+                    "scanId": scan_id,
+                    "cursor": cur,
+                }))
+                .await;
+                assert_eq!(page.status, 200);
+                let arr = page.body["items"].as_array().unwrap();
+                assert!(arr.len() <= super::REGISTRY_PAGE_SIZE);
+                for it in arr {
+                    collected_reg_ids.push(it["id"].as_str().unwrap().to_string());
+                }
+                next_cursor = page.body["registryNextCursor"]
+                    .as_str()
+                    .map(str::to_string);
+            }
+            let expected_ids: Vec<String> = (0..reg_count).map(|i| format!("reg-{i}")).collect();
+            assert_eq!(collected_reg_ids, expected_ids);
+
+            // Exact end cursor returns empty page with null next cursor.
+            let at_end = super::programs_leftovers_page(&json!({
+                "scanId": scan_id,
+                "cursor": reg_count.to_string(),
+            }))
+            .await;
+            assert_eq!(at_end.status, 200);
+            assert_eq!(at_end.body["items"].as_array().unwrap().len(), 0);
+            assert!(at_end.body["registryNextCursor"].is_null());
+
+            // Bad/out-of-bounds cursors return 400.
+            for bad in [json!("abc"), json!("-1"), json!(1), json!((reg_count + 1).to_string())] {
+                let resp = super::programs_leftovers_page(&json!({
+                    "scanId": scan_id,
+                    "cursor": bad,
+                }))
+                .await;
+                assert_eq!(resp.status, 400);
+            }
+
+            super::LEFTOVER_PREVIEWS
+                .lock()
+                .await
+                .retain(|p| p.scan_id != scan_id);
+        }
+
+        // Missing preview returns 409 scan_not_found.
+        let missing = super::programs_leftovers_page(&json!({
+            "scanId": "nonexistent-page-scan",
+            "cursor": "0"
+        }))
+        .await;
+        assert_eq!(missing.status, 409);
+        assert_eq!(missing.body["code"], json!("scan_not_found"));
+
+        // Expired preview returns 409 scan_expired and is removed.
+        super::LEFTOVER_PREVIEWS.lock().await.insert(
+            0,
+            super::LeftoverPreview {
+                scan_id: "expired-page-scan".into(),
+                created: std::time::Instant::now()
+                    - std::time::Duration::from_secs(super::LEFTOVER_PREVIEW_TTL_SECS + 1),
+                request: super::sw_leftovers::LeftoverScanRequest::default(),
+                items: Vec::new(),
+                registry_indices: Vec::new(),
+                registry_plan: None,
+            },
+        );
+        let expired = super::programs_leftovers_page(&json!({
+            "scanId": "expired-page-scan",
+            "cursor": "0"
+        }))
+        .await;
+        assert_eq!(expired.status, 409);
+        assert_eq!(expired.body["code"], json!("scan_expired"));
+        assert!(
+            !super::LEFTOVER_PREVIEWS
+                .lock()
+                .await
+                .iter()
+                .any(|p| p.scan_id == "expired-page-scan")
+        );
     }
 
     #[tokio::test]
@@ -5567,5 +6073,97 @@ mod tests {
         assert!(obj.contains_key("assetName"));
         assert!(obj.contains_key("message"));
         assert!(obj.contains_key("error"));
+    }
+
+    #[tokio::test]
+    async fn targeted_uninstall_cancel_isolates_operations() {
+        use super::{cancel_uninstall_by_id, UninstallCancelGuard};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let flag_a = Arc::new(AtomicBool::new(false));
+        let flag_b = Arc::new(AtomicBool::new(false));
+        let id_a = "test-op-iso-a".to_string();
+        let id_b = "test-op-iso-b".to_string();
+
+        let guard_a = UninstallCancelGuard::register(id_a.clone(), Arc::clone(&flag_a)).unwrap();
+        let _guard_b = UninstallCancelGuard::register(id_b.clone(), Arc::clone(&flag_b)).unwrap();
+
+        // Duplicate active operationId must be rejected
+        assert!(UninstallCancelGuard::register(id_a.clone(), Arc::new(AtomicBool::new(false))).is_err());
+
+        // Missing operationId -> 400
+        let backend = build_test_backend();
+        let missing = dispatch_api(&backend, "POST", "/api/programs/uninstall/cancel", Some(json!({})), None).await;
+        assert_eq!(missing.status, 400);
+
+        // Unknown operationId -> 200 cancelled:false
+        let unknown = dispatch_api(
+            &backend,
+            "POST",
+            "/api/programs/uninstall/cancel",
+            Some(json!({ "operationId": "nonexistent-op" })),
+            None,
+        )
+        .await;
+        assert_eq!(unknown.status, 200);
+        assert_eq!(unknown.body["cancelled"], json!(false));
+
+        // Cancel only A -> B must remain untouched
+        let cancel_a = dispatch_api(
+            &backend,
+            "POST",
+            "/api/programs/uninstall/cancel",
+            Some(json!({ "operationId": id_a })),
+            None,
+        )
+        .await;
+        assert_eq!(cancel_a.status, 200);
+        assert_eq!(cancel_a.body["cancelled"], json!(true));
+        assert!(flag_a.load(Ordering::SeqCst));
+        assert!(!flag_b.load(Ordering::SeqCst));
+
+        // After drop, A is no longer registered
+        drop(guard_a);
+        assert!(!cancel_uninstall_by_id(&id_a));
+        assert!(cancel_uninstall_by_id(&id_b));
+        assert!(flag_b.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn clean_busy_returns_409_with_code() {
+        let _env = TestEnv::enter(Some("false")).await;
+        let backend = build_test_backend();
+        let lock = backend.daemon.cleanup_lock();
+        let _held = lock.lock().await;
+
+        let resp = dispatch_api(
+            &backend,
+            "POST",
+            "/api/clean",
+            Some(json!({ "categoryIds": ["user_temp"] })),
+            None,
+        )
+        .await;
+        assert_eq!(resp.status, 409);
+        assert_eq!(resp.body["code"], json!("cleanup_busy"));
+    }
+
+    #[tokio::test]
+    async fn clean_success_includes_warnings_array() {
+        let _env = TestEnv::enter(Some("false")).await;
+        let backend = build_test_backend();
+
+        let resp = dispatch_api(
+            &backend,
+            "POST",
+            "/api/clean",
+            Some(json!({ "categoryIds": ["user_temp"] })),
+            None,
+        )
+        .await;
+        assert_eq!(resp.status, 200);
+        assert!(resp.body.get("report").is_some());
+        assert!(resp.body.get("warnings").and_then(Value::as_array).is_some());
     }
 }

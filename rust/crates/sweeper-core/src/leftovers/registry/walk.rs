@@ -746,6 +746,18 @@ pub fn run_deep_walk(
                 Target::Reg { key, value } => (key, value.as_deref()),
                 _ => continue,
             };
+            let display_guard = match value_name {
+                Some("") => format!("{}::(Varsayılan)", key.display_path()),
+                Some(vn) => format!("{}::{vn}", key.display_path()),
+                None => key.display_path(),
+            };
+            if crate::programs::is_protected_launcher_registry_path(
+                &display_guard,
+                &cfg.program_name,
+                &cfg.program_id,
+            ) {
+                continue;
+            }
 
             let target_scope_complete =
                 is_target_scope_complete(&coverage, key, current_sid.as_deref());
@@ -1471,6 +1483,15 @@ fn inspect_key_name(
         return;
     }
 
+    let key_display = key.display_path();
+    if crate::programs::is_protected_launcher_registry_path(
+        &key_display,
+        &cfg.program_name,
+        &cfg.program_id,
+    ) {
+        return;
+    }
+
     let target = Target::Reg {
         key: key.clone(),
         value: None,
@@ -1679,6 +1700,15 @@ fn inspect_value(
     }
 
     if evs.is_empty() {
+        return;
+    }
+
+    let value_display = format!("{}::{}", key.display_path(), val.name);
+    if crate::programs::is_protected_launcher_registry_path(
+        &value_display,
+        &cfg.program_name,
+        &cfg.program_id,
+    ) {
         return;
     }
 
@@ -2060,6 +2090,18 @@ pub fn run_walk_on_roots(
                 let Target::Reg { key, value } = &target else {
                     continue;
                 };
+                let display_guard = match value.as_deref() {
+                    Some("") => format!("{}::(Varsayılan)", key.display_path()),
+                    Some(vn) => format!("{}::{vn}", key.display_path()),
+                    None => key.display_path(),
+                };
+                if crate::programs::is_protected_launcher_registry_path(
+                    &display_guard,
+                    &cfg.program_name,
+                    &cfg.program_id,
+                ) {
+                    continue;
+                }
                 let norm_sub = key.subkey.trim_matches('\\').to_ascii_lowercase();
                 let segs: Vec<&str> = norm_sub.split('\\').filter(|s| !s.is_empty()).collect();
                 let norm_prog = cfg.program_name.trim().to_ascii_lowercase();

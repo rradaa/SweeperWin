@@ -1185,11 +1185,19 @@ pub fn is_protected_launcher_registry_path(
     let target_launcher = is_target_itself_launcher(target_name, target_id);
     let launcher_allowed = |id: &str| target_launcher == Some(id);
 
+    let key_part = low
+        .split_once("::")
+        .map(|(k, _)| k)
+        .unwrap_or(&low)
+        .trim_end_matches('\\');
+
     if !launcher_allowed("steam")
-        && (low.contains(r"\software\valve\steam")
-            || low.contains(r"\software\wow6432node\valve\steam")
-            || low.ends_with(r"\software\valve")
-            || low.ends_with(r"\software\wow6432node\valve")
+        && (key_part.contains(r"\software\valve\steam")
+            || key_part.contains(r"\software\wow6432node\valve\steam")
+            || key_part.ends_with(r"\software\valve")
+            || key_part.ends_with(r"\software\wow6432node\valve")
+            || key_part.ends_with(r"\software\classes\steam")
+            || key_part.contains(r"\software\classes\steam\")
             || low.contains(r"\app paths\steam.exe")
             || low.contains(r"\applications\steam.exe")
             || ((low.contains(r"\run::") || low.contains(r"\runonce::")) && low.contains("::steam"))

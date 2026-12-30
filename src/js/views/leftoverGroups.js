@@ -21,7 +21,7 @@ function isDump(item) {
 }
 
 // Keep original items and IDs for the API. Only the visible rows are grouped.
-export function groupDumpRows(items) {
+export function groupDumpRows(items, isEligible = () => false) {
   const rows = [];
   const groups = new Map();
   for (const item of items) {
@@ -29,20 +29,27 @@ export function groupDumpRows(items) {
       rows.push(item);
       continue;
     }
-    const key = item.confidence || 'review';
+    const conf = item.confidence || 'review';
+    const eligible = Boolean(isEligible(item));
+    const key = conf + ':' + (eligible ? 'eligible' : 'readonly');
     let group = groups.get(key);
     if (!group) {
       group = {
-        id: 'dump-group-' + key, confidence: key, category: 'filesystem',
-        memberIds: [], sizeBytes: 0, reason: 'Tanılama verileri',
-        riskFlags: [], selectable: false,
+        id: 'dump-group-' + conf + '-' + (eligible ? 'eligible' : 'readonly'),
+        confidence: conf,
+        category: 'filesystem',
+        memberIds: [],
+        sizeBytes: 0,
+        reason: 'Tanılama verileri',
+        riskFlags: [],
+        selectable: eligible,
       };
       groups.set(key, group);
       rows.push(group);
     }
     group.memberIds.push(item.id);
     group.sizeBytes += Number(item.sizeBytes) || 0;
-    if (item.riskFlags?.length || key === 'review') {
+    if (item.riskFlags?.length || conf === 'review') {
       group.riskFlags = ['Aynı dosya adını kullanan başka uygulamalara ait dökümler olabilir'];
     }
     group.path = 'Çökme dökümleri (' + group.memberIds.length + ' dosya)';
@@ -51,11 +58,16 @@ export function groupDumpRows(items) {
 }
 
 export function groupDumpResults(results, selected) {
-  const paths = new Set(selected.filter(isDump).map(item => item.path.toLowerCase()));
+  const dumpIds = new Set(
+    (Array.isArray(selected) ? selected : [])
+      .filter((item) => item && isDump(item) && typeof item.id === 'string' && item.id)
+      .map((item) => item.id),
+  );
   const groups = new Map();
   const rows = [];
   for (const result of results) {
-    if (!paths.has(result.path.toLowerCase())) {
+    const id = typeof result?.itemId === 'string' ? result.itemId : '';
+    if (!id || !dumpIds.has(id)) {
       rows.push(result);
       continue;
     }

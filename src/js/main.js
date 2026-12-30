@@ -20,6 +20,7 @@ import {
   state,
   subscribe,
 } from './state.js';
+import { resolveInitialSelectedCategories } from './operationModel.js';
 import { applyAppearance, loadCachedAppearance } from './theme.js';
 import { renderBackup } from './views/backup.js';
 import { renderDashboard } from './views/dashboard.js';
@@ -122,6 +123,12 @@ subscribe((event) => {
     renderUpdateToast();
   } else if (event === 'pending') {
     renderPendingScanBanner();
+  } else if (event === 'data-mutated') {
+    // Data invalidation only: never cancels running jobs or clears results.
+    if (state.activeView === 'dashboard') {
+      const root = document.getElementById('view-root');
+      if (root) renderDashboard(root);
+    }
   }
 });
 
@@ -169,9 +176,9 @@ async function bootstrap() {
     state.updateInstallStatus = boot.updateInstallStatus || null;
     state.pendingScans = Array.isArray(boot.pendingScans) ? boot.pendingScans : [];
 
-    if (boot.state?.preferences?.selectedCategories?.length) {
-      state.selectedCategories = new Set(boot.state.preferences.selectedCategories);
-    }
+    state.selectedCategories = resolveInitialSelectedCategories(
+      boot.state?.preferences?.selectedCategories,
+    );
     if (boot.state?.preferences?.language) {
       applyLanguage(boot.state.preferences.language, false);
     }

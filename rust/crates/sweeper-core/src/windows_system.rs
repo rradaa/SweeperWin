@@ -2793,8 +2793,116 @@ pub struct VerifiedHandleInfo {
     pub attributes: u32,
 }
 
+/// Normalized comparable representation of a Windows path (prefix stripped,
+/// lexical `.`/`..` resolved, forward slashes converted, trailing backslash trimmed,
+/// ASCII lowercased).
+pub fn comparable_windows_path(path: &Path) -> String {
+    let clean = crate::security::strip_windows_verbatim_prefix(path);
+    crate::security::normalize_lexical(&clean)
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// Resolves a local Windows path (including 8.3 short names) to its canonical long-name
+/// form via Win32 `GetLongPathNameW` without following symlinks, junctions, reparse points,
+/// offline placeholders, UNC/network paths, or `subst` virtual drives.
+pub fn resolve_long_path_no_follow(path: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+
+        let raw = path.to_string_lossy();
+        if raw.trim().is_empty()
+            || raw.contains('\0')
+            || raw.chars().any(|c| c.is_control())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Invalid or empty path",
+            ));
+        }
+
+        let clean = crate::security::strip_windows_verbatim_prefix(path);
+        let lexical = crate::security::normalize_lexical(&clean);
+        if is_unc_or_network_path(path) || is_unc_or_network_path(&lexical) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "UNC or network path refused",
+            ));
+        }
+        let subst_resolved = resolve_subst_path(&lexical).map_err(|msg| {
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg)
+        })?;
+        if comparable_windows_path(&subst_resolved) != comparable_windows_path(&lexical) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Subst virtual drive path refused",
+            ));
+        }
+        if has_reparse_ancestor_or_file(&lexical) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Reparse or offline target refused",
+            ));
+        }
+
+        let input_path = if lexical.as_os_str().len() >= 240 && lexical.is_absolute() {
+            to_windows_verbatim_path(&lexical)
+        } else {
+            lexical.clone()
+        };
+        let mut wide: Vec<u16> = input_path.as_os_str().encode_wide().collect();
+        wide.push(0);
+
+        let mut buf = vec![0u16; 1024];
+        let mut len = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        if len as usize >= buf.len() && len > 0 && len < 32_768 {
+            buf.resize(len as usize + 1, 0);
+            len = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        }
+        if len == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if (len as usize) >= buf.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Resolved long path exceeds buffer limit",
+            ));
+        }
+
+        let raw_long = String::from_utf16(&buf[..len as usize]).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "Non-UTF-16 long path")
+        })?;
+        let resolved = crate::security::normalize_lexical(
+            &crate::security::strip_windows_verbatim_prefix(Path::new(&raw_long)),
+        );
+        if is_unc_or_network_path(&resolved) || has_reparse_ancestor_or_file(&resolved) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Resolved long path contains reparse or network component",
+            ));
+        }
+        Ok(resolved)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Long path resolution is only supported on Windows",
+        ))
+    }
+}
+
 /// Opens `path` without following reparse points and returns its final path and NTFS object identity.
 pub fn final_path_and_identity(path: &Path) -> Option<VerifiedHandleInfo> {
+    final_path_and_identity_result(path).ok()
+}
+
+fn final_path_and_identity_result(path: &Path) -> std::io::Result<VerifiedHandleInfo> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -2828,18 +2936,18 @@ pub fn final_path_and_identity(path: &Path) -> Option<VerifiedHandleInfo> {
             )
         };
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            return None;
+            return Err(std::io::Error::last_os_error());
         }
 
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        let info_ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
-        let mut path_buf = vec![0u16; 1024];
-        let mut len = unsafe {
-            GetFinalPathNameByHandleW(handle, path_buf.as_mut_ptr(), path_buf.len() as u32, VOLUME_NAME_DOS)
+        let info_res = if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
         };
-        if len as usize >= path_buf.len() && len > 0 && len < 32_768 {
-            path_buf.resize(len as usize + 1, 0);
-            len = unsafe {
+        let path_res = if info_res.is_ok() {
+            let mut path_buf = vec![0u16; 1024];
+            let mut len = unsafe {
                 GetFinalPathNameByHandleW(
                     handle,
                     path_buf.as_mut_ptr(),
@@ -2847,17 +2955,39 @@ pub fn final_path_and_identity(path: &Path) -> Option<VerifiedHandleInfo> {
                     VOLUME_NAME_DOS,
                 )
             };
-        }
+            if len as usize >= path_buf.len() && len > 0 && len < 32_768 {
+                path_buf.resize(len as usize + 1, 0);
+                len = unsafe {
+                    GetFinalPathNameByHandleW(
+                        handle,
+                        path_buf.as_mut_ptr(),
+                        path_buf.len() as u32,
+                        VOLUME_NAME_DOS,
+                    )
+                };
+            }
+            if len == 0 {
+                Err(std::io::Error::last_os_error())
+            } else if (len as usize) >= path_buf.len() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Final path exceeds buffer limit",
+                ))
+            } else {
+                String::from_utf16(&path_buf[..len as usize]).map_err(|_| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "Non-UTF-16 final path")
+                })
+            }
+        } else {
+            Ok(String::new())
+        };
         unsafe {
             CloseHandle(handle);
         }
-
-        if info_ok == 0 || len == 0 || (len as usize) >= path_buf.len() {
-            return None;
-        }
-        let raw_final = String::from_utf16(&path_buf[..len as usize]).ok()?;
+        info_res?;
+        let raw_final = path_res?;
         let final_path = crate::security::strip_windows_verbatim_prefix(Path::new(&raw_final));
-        Some(VerifiedHandleInfo {
+        Ok(VerifiedHandleInfo {
             final_path,
             volume: u64::from(info.dwVolumeSerialNumber),
             index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
@@ -2869,8 +2999,72 @@ pub fn final_path_and_identity(path: &Path) -> Option<VerifiedHandleInfo> {
     #[cfg(not(windows))]
     {
         let _ = path;
-        None
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Handle identity lookup is only supported on Windows",
+        ))
     }
+}
+
+/// Verifies that `candidate_path` (which may use Windows 8.3 short-name segments) and
+/// `canonical_path` resolve to the exact same local non-reparse physical object:
+/// 1. Both pass `resolve_long_path_no_follow` and produce identical normalized long paths.
+/// 2. Non-following handles to both have identical NTFS `(volume, index)` and object type.
+/// 3. Neither handle is a reparse point or offline placeholder, and files have `links == 1`.
+/// 4. Both handles' `GetFinalPathNameByHandleW` match the normalized long path.
+pub fn verify_same_verified_windows_target(
+    candidate_path: &Path,
+    canonical_path: &Path,
+    expect_dir: bool,
+) -> std::io::Result<VerifiedHandleInfo> {
+    let cand_long = resolve_long_path_no_follow(candidate_path)?;
+    let canon_long = resolve_long_path_no_follow(canonical_path)?;
+    let cand_norm = comparable_windows_path(&cand_long);
+    let canon_norm = comparable_windows_path(&canon_long);
+    if cand_norm != canon_norm {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Resolved long paths do not match",
+        ));
+    }
+
+    let cand_info = final_path_and_identity_result(candidate_path)?;
+    let canon_info = final_path_and_identity_result(canonical_path)?;
+    if is_windows_reparse_or_offline(cand_info.attributes)
+        || is_windows_reparse_or_offline(canon_info.attributes)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Reparse or offline target refused",
+        ));
+    }
+    if cand_info.is_dir != expect_dir || canon_info.is_dir != expect_dir {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Target object type changed before delete",
+        ));
+    }
+    if !expect_dir && (cand_info.links != 1 || canon_info.links != 1) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Hardlinked file target refused",
+        ));
+    }
+    if cand_info.volume != canon_info.volume || cand_info.index != canon_info.index {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Target volume or file index mismatch",
+        ));
+    }
+    if comparable_windows_path(&cand_info.final_path) != cand_norm
+        || comparable_windows_path(&canon_info.final_path) != cand_norm
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Handle final path does not match verified long path",
+        ));
+    }
+    Ok(cand_info)
 }
 
 /// Opens `path` without following reparse points using a read-only share mode
@@ -3120,17 +3314,8 @@ pub fn delete_verified_handle(
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "Non-UTF-16 final path")
             })?;
             let final_path = crate::security::strip_windows_verbatim_prefix(Path::new(&raw_final));
-            let expected_norm = crate::security::normalize_lexical(&clean)
-                .to_string_lossy()
-                .replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_ascii_lowercase();
-            let final_norm = crate::security::normalize_lexical(&final_path)
-                .to_string_lossy()
-                .replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_ascii_lowercase();
-            if expected_norm != final_norm {
+            let expected_long = resolve_long_path_no_follow(&clean)?;
+            if comparable_windows_path(&expected_long) != comparable_windows_path(&final_path) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "Final path changed before delete",
